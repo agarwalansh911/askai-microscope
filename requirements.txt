@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+python-multipart
+requests
+numpy
+scipy
+scikit-image
+opencv-python-headless      # on Jetson you may instead apt-install python3-opencv
+cellpose
+reportlab
+python-docx

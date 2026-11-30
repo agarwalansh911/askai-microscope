@@ -1,0 +1,6 @@
+venv/ .venv/ __pycache__/ *.pyc
+nohup.out server.log
+.env
+*.AppImage
+index.html.1 index.html.2
+jetson-containers/

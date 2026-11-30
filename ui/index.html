@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ask AI // Microscope Lab</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">◎</span>
+      <div>
+        <h1>ASK AI <span>// MICROSCOPE LAB</span></h1>
+        <p class="tagline">OpenFlexure Connect · Jetson vision model</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="serverStatus" class="pill pill-offline" title="AI backend status">AI: checking…</span>
+      <span id="microStatus" class="pill pill-offline" title="Microscope status">MICROSCOPE: checking…</span>
+      <button id="btnSettings" class="btn btn-ghost" type="button">⚙ Settings</button>
+      <button id="btnReport" class="btn btn-accent" type="button">⬇ GENERATE PDF REPORT</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- LEFT: microscope + question -->
+    <section class="panel workspace">
+      <div class="panel-head">
+        <h2>SPECIMEN VIEW</h2>
+        <div class="head-actions">
+          <button id="btnCapture" class="btn btn-small" type="button">⟳ Capture frame</button>
+          <button id="btnLive" class="btn btn-small btn-ghost" type="button">◉ Live preview</button>
+        </div>
+      </div>
+
+      <div class="scope-row">
+        <div class="live-wrap">
+          <img id="liveStream" alt="Live microscope stream" aria-label="Live microscope stream">
+          <span class="live-label">LIVE · OF CONNECT</span>
+        </div>
+        <p class="scope-help">Draw a box on the full-resolution frame. The crop sent to the AI is taken from this frame, never from the small live preview.</p>
+      </div>
+
+      <div id="stage" class="stage">
+        <img id="frameImg" alt="Full-resolution microscope frame" draggable="false">
+        <div id="selBox" class="sel-box" hidden></div>
+        <div id="stageEmpty" class="stage-empty">Loading full-resolution frame…</div>
+      </div>
+      <div class="stage-foot">
+        <span id="selInfo">Selection: none — drag a box or click “CLICK TO IDENTIFY”.</span>
+        <span id="frameNote"></span>
+      </div>
+
+      <div class="field-row">
+        <label>Magnification
+          <input id="magnification" type="text" placeholder="e.g. 40x" value="">
+        </label>
+        <label>Sample (optional)
+          <input id="sample" type="text" placeholder="e.g. onion root tip" value="">
+        </label>
+      </div>
+
+      <div class="question-block">
+        <label for="questionInput">Question for the AI</label>
+        <input id="questionInput" type="text" placeholder="What is this exact part?">
+        <div id="chips" class="chips">
+          <button class="chip" type="button" data-q="What is this exact part?">What is this exact part?</button>
+          <button class="chip" type="button" data-q="What stain is used and what does it colour?">What stain is used?</button>
+          <button class="chip" type="button" data-q="Is this plant or animal tissue? How can you tell?">Plant or animal tissue?</button>
+          <button class="chip" type="button" data-q="Describe the shapes and arrangement you can see.">Describe what you see</button>
+          <button class="chip chip-detail" type="button" data-q="detailed">✦ Full detailed analysis</button>
+        </div>
+        <div class="ask-row">
+          <button id="btnAsk" class="btn btn-primary" type="button">ASK AI</button>
+          <button id="btnClickMode" class="btn btn-toggle" type="button">◎ CLICK TO IDENTIFY</button>
+          <span id="busyHint" class="busy-hint" hidden></span>
+        </div>
+      </div>
+
+      <details class="count-panel">
+        <summary>⚙ Cell counting options <span id="countSummary"></span></summary>
+        <div class="count-grid">
+          <label class="check"><input id="countEnabled" type="checkbox"> Count cells before asking</label>
+          <label>Method
+            <select id="countMethod">
+              <option value="cellpose">Cellpose (AI)</option>
+              <option value="classic">Classic (fast)</option>
+            </select>
+          </label>
+          <label>Min area (px)
+            <input id="minArea" type="number" min="1" value="80">
+          </label>
+          <label class="check"><input id="excludeEdges" type="checkbox" checked> Exclude edge cells</label>
+          <label>µm per pixel (optional)
+            <input id="umPerPx" type="number" min="0" step="0.0001" placeholder="e.g. 0.25">
+          </label>
+        </div>
+        <p class="small-note">When enabled, /count runs first; its numbers are passed to the AI and the overlay is stored for the PDF report.</p>
+      </details>
+    </section>
+
+    <!-- RIGHT: chat -->
+    <section class="panel chat-panel">
+      <div class="panel-head">
+        <h2>AI ANSWERS</h2>
+        <button id="btnClearChat" class="btn btn-small btn-ghost" type="button">Clear chat</button>
+      </div>
+      <div id="chat" class="chat" aria-live="polite">
+        <div class="chat-empty" id="chatEmpty">
+          <p>Welcome to the microscope lab.</p>
+          <p>Draw a region on the specimen frame (or use CLICK TO IDENTIFY), then press <strong>ASK AI</strong>.</p>
+          <p class="small-note">Answers come from the Jetson vision model. There is no demo answer mode.</p>
+        </div>
+      </div>
+      <div id="thinking" class="thinking" hidden>
+        <span class="spinner"></span>
+        <span id="thinkingText">AI is thinking… first answer can take 10–60 s.</span>
+      </div>
+      <div class="chat-foot">
+        <span id="qaCount">0 observations in report</span>
+        <span class="small-note">AI suggestions — verify with your teacher.</span>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings modal -->
+  <div id="settingsModal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-head"><h3 id="settingsTitle">Settings</h3><button class="icon-btn" data-close="settingsModal" type="button">✕</button></div>
+      <label>AI server URL
+        <input id="setServerUrl" type="url" spellcheck="false" placeholder="http://192.168.0.119:8000">
+        <span class="small-note">The address of the Jetson backend. When this page is served by the backend it is filled in automatically.</span>
+      </label>
+      <label>Token
+        <input id="setToken" type="text" spellcheck="false" placeholder="change-this-secret">
+        <span class="small-note">Sent as the <code>x-token</code> header on every API request.</span>
+      </label>
+      <label>Test connection
+        <div class="test-row">
+          <button id="btnTest" class="btn btn-small" type="button">Test connection (/health)</button>
+          <span id="testStatus" class="pill pill-offline">Not tested</span>
+        </div>
+      </label>
+      <p class="small-note">Microscope address is configured once in <code>config.py</code> on the Jetson; the UI uses the backend proxy.</p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-close="settingsModal" type="button">Cancel</button>
+        <button id="btnSaveSettings" class="btn btn-primary" type="button">Save settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Report modal -->
+  <div id="reportModal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+      <div class="modal-head"><h3 id="reportTitle">Generate PDF report</h3><button class="icon-btn" data-close="reportModal" type="button">✕</button></div>
+      <label>Student name<input id="studentName" type="text" required placeholder="Full name"></label>
+      <label>Class / grade<input id="classGrade" type="text" required placeholder="e.g. Class 11"></label>
+      <label>Roll number<input id="rollNumber" type="text" required placeholder="e.g. 24"></label>
+      <label>Report title<input id="reportTitleInput" type="text" value="Microscope Observation Report"></label>
+      <p class="small-note" id="reportItemsNote">0 observations will be included.</p>
+      <p class="small-note">Student details are sent only to <code>/report</code>, never to the AI endpoint.</p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-close="reportModal" type="button">Cancel</button>
+        <button id="btnDownloadReport" class="btn btn-accent" type="button">Download PDF</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

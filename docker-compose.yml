@@ -1,0 +1,9 @@
+services:
+  askai:
+    build: .
+    image: askai:local
+    container_name: askai
+    network_mode: host          
+    gpus: all                   
+    env_file: .env
+    restart: unless-stopped

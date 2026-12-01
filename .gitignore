@@ -1,6 +1,25 @@
+# Python virtual environments and bytecode
 venv/
-jetson-containers/
-*.AppImage
+.venv/
 __pycache__/
+*.py[cod]
+
+# Secrets: real values live here, but must never be committed
+.env
+
+# Logs and runtime junk
 *.log
 nohup.out
+
+# Large binaries / vendored third-party repos
+*.AppImage
+jetson-containers/
+models/
+*.gguf
+*.bin
+*.pt
+*.safetensors
+
+# Old HTML backups
+index.html.1
+index.html.2

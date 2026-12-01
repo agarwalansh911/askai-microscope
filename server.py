@@ -1,4 +1,4 @@
-import asyncio, io, json, base64, datetime, threading, time
+import asyncio, io, json, base64, datetime, threading, time, os
 import cv2, numpy as np, requests
 from typing import List, Optional
 from fastapi import FastAPI, Request, UploadFile, File, Form, Header, HTTPException
@@ -354,4 +354,13 @@ def microscope_stream():
 
 
 # The UI is served last so it cannot shadow the API routes above.
-app.mount("/", StaticFiles(directory=str(config.UI_DIR), html=True), name="ui")
+# no-cache forces the browser to revalidate on every page load, so a user who
+# revisits after an update sees the new JS/CSS instead of a stale cached copy.
+class NoCacheStaticFiles(StaticFiles):
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
+app.mount("/", NoCacheStaticFiles(directory=str(config.UI_DIR), html=True), name="ui")

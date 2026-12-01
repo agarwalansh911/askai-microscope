@@ -17,6 +17,11 @@ git pull --ff-only
 docker compose build
 docker compose up -d
 
+# If the OpenFlexure embedded tab changed, reinstall it on the microscope too.
+if git diff --name-only "$LOCAL" "$REMOTE" | grep -qx 'ui/embedded/ask-ai-ui.js'; then
+  ./install-embedded.sh
+fi
+
 # Refresh the wake-agent unit if its definition changed in the update.
 if [ -f askai-wake.service ]; then
   sudo install -o root -g root -m 644 askai-wake.service /etc/systemd/system/askai-wake.service

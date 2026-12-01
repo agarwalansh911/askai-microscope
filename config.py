@@ -14,6 +14,10 @@ from pathlib import Path
 PORT = int(os.environ.get("ASKAI_PORT", "8000"))
 TOKEN = os.environ.get("ASKAI_TOKEN", "change-this-secret")
 
+# The normal setup uses the Ask AI tabs embedded in OpenFlexure Connect, not a
+# standalone website. Enable the standalone UI only for local debugging (set 1).
+SERVE_UI = os.environ.get("ASKAI_SERVE_UI", "0") == "1"
+
 # OpenFlexure Connect (microscope) base URL.
 OPENFLEXURE_URL = os.environ.get(
     "ASKAI_OPENFLEXURE_URL", "http://192.168.0.23:5000"

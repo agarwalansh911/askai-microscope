@@ -5,7 +5,8 @@ requests
 numpy
 scipy
 scikit-image
-opencv-python-headless      # on Jetson you may instead apt-install python3-opencv
+# opencv-python-headless is used (no GUI libs needed on the server)
+opencv-python-headless
 cellpose
 reportlab
 python-docx

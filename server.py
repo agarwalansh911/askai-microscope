@@ -363,4 +363,5 @@ class NoCacheStaticFiles(StaticFiles):
         return response
 
 
-app.mount("/", NoCacheStaticFiles(directory=str(config.UI_DIR), html=True), name="ui")
+if config.SERVE_UI:
+    app.mount("/", NoCacheStaticFiles(directory=str(config.UI_DIR), html=True), name="ui")

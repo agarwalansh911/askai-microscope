@@ -1,0 +1,205 @@
+Phase 0 — Make the code ready for the internet and containers
+This is the only code-editing phase. Files to change/add:
+1. ai.py — OLLAMA and MODEL are hardcoded (http://localhost:11434, qwen2.5vl:7b). Change to environment variables:
+import os
+OLLAMA = os.environ.get("ASKAI_OLLAMA_URL", "http://localhost:11434")
+MODEL = os.environ.get("ASKAI_MODEL", "qwen2.5vl:7b")
+This lets the container point at Ollama without editing files.
+2. requirements.txt (new) — pin dependencies found in your code:
+fastapi
+uvicorn[standard]
+python-multipart
+requests
+numpy
+scipy
+scikit-image
+opencv-python-headless      # on Jetson you may instead apt-install python3-opencv
+cellpose
+reportlab
+python-docx
+Note: cellpose needs PyTorch with GPU support. On Jetson, pip's default torch often won't work — you may need NVIDIA's Jetson PyTorch wheel, or reuse the torch already installed in your venv. I'll verify and handle that during implementation.
+3. .gitignore (new) — keep secrets and junk out of GitHub:
+venv/ .venv/ __pycache__/ *.pyc
+nohup.out server.log
+.env
+*.AppImage
+index.html.1 index.html.2
+jetson-containers/
+(jetson-containers/ is NVIDIA's huge helper repo, not your app code.)
+4. .env.example (new) — a safe template (no real secrets):
+ASKAI_TOKEN=change-me-to-a-long-random-string
+ASKAI_OPENFLEXURE_URL=http://192.168.0.23:5000
+ASKAI_OLLAMA_URL=http://localhost:11434
+ASKAI_MODEL=qwen2.5vl:7b
+ASKAI_PORT=8000
+Real values go in .env (git-ignored).
+5. server.py — add a tiny version endpoint so you can confirm updates landed:
+@app.get("/version")
+def version():
+    return {"version": os.environ.get("ASKAI_VERSION", "dev")}
+Also tighten CORS: change allow_origins=["*"] to your public URL, and add a request limit (a threading.Semaphore(1–2) around AI calls) so 10 remote users don't create a 10-person queue with 90-second waits.
+6. Frontend cache-busting — browsers cache app.js/styles.css. Serve static files with Cache-Control: no-cache, or add a ?v=<version> to script/style URLs (your README already does this manually for the microscope asset). This is what makes "everyone gets the update on refresh" actually true.
+Phase 1 — GitHub from scratch
+1. Create a free account at github.com (verify your email).
+2. Click + → New repository. Name it askai-microscope. Choose Private (recommended — your code and token stay hidden). Do not tick "add README" since you already have one. Click Create repository.
+3. On the Jetson, install Git if needed:
+sudo apt-get update && sudo apt-get install -y git
+cd ~/askai
+git init -b main
+git config user.name "Your Name"
+git config user.email "you@example.com"
+git add .
+git commit -m "First version of Ask AI microscope app"
+4. Copy the commands GitHub shows under "push an existing repository":
+git remote add origin https://github.com/<your-username>/askai-microscope.git
+git push -u origin main
+(GitHub may ask for a Personal Access Token instead of a password: Settings → Developer settings → Personal access tokens → generate one with repo scope.)
+From now on, saving a new version is:
+git add . && git commit -m "describe change" && git push
+Phase 2 — Docker on the Jetson
+1. Install Docker + NVIDIA GPU support (needed so containerized OpenCV/Cellpose can use the GPU):
+curl -fsSL https://get.docker.com | sh
+sudo usermod -aG docker $USER
+# NVIDIA container toolkit:
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit.gpg
+curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit.gpg] https://#' \
+  | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+Log out/in after the usermod.
+2. Dockerfile (new) — Jetson ARM64 base, matching your JetPack (check with cat /etc/nv_tegra_release; example for JP6/L4T r36):
+FROM nvcr.io/nvidia/l4t-base:r36.2.0
+ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y \
+      python3 python3-pip python3-opencv python3-dev libgl1 \
+  && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.txt .
+RUN pip3 install --no-cache-dir -r requirements.txt
+COPY . .
+ARG VERSION=dev
+ENV ASKAI_VERSION=$VERSION
+EXPOSE 8000
+CMD ["python3","-m","uvicorn","server:app","--host","0.0.0.0","--port","8000"]
+Why keep Ollama outside Docker: your model qwen2.5vl:7b is several GB and already downloaded on the host. Putting it in the image would bloat every update. Leave Ollama running on the Jetson host; the container reaches it via localhost using host networking.
+3. docker-compose.yml (new):
+services:
+  askai:
+    build: .
+    image: askai:local
+    container_name: askai
+    network_mode: host          # localhost:11434 (Ollama) and LAN microscope stay reachable
+    gpus: all                   # removes this line if Cellpose CPU-only is acceptable
+    env_file: .env
+    restart: unless-stopped
+4. Build and run:
+cd ~/askai
+cp .env.example .env
+nano .env                       # set a long random ASKAI_TOKEN!
+docker compose build
+docker compose up -d
+curl http://localhost:8000/health
+curl http://localhost:8000/version
+restart: unless-stopped means if the app crashes or the Jetson reboots, it comes back automatically. Verify Ollama still has the model (curl http://localhost:11434/api/tags).
+Phase 3 — Put it online securely (the part your users see)
+Recommended: Cloudflare Tunnel (free, stable URL, hides your IP)
+1. Create a free Cloudflare account and add a domain (e.g. yourdomain.com, ~$10–12/year). If you don't want to buy a domain, use Option B below.
+2. Cloudflare dashboard → Zero Trust → Networks → Tunnels → Create a tunnel → choose Cloudflared → name it askai.
+3. Copy the install command shown; on the Jetson it will look like:
+curl -L --output cloudflared.deb \
+  https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64.deb
+sudo dpkg -i cloudflared.deb
+sudo cloudflared service install <paste-your-token-here>
+4. In the tunnel's Public Hostname tab: add lab.yourdomain.com → service HTTP → localhost:8000. Save.
+5. Lock it down: Zero Trust → Access → Applications → add lab.yourdomain.com, then an access policy allowing only your students' email addresses (one-time PIN by email). Without this, anyone on the internet could drive your microscope.
+6. Test from your phone on mobile data (not your home Wi-Fi): open https://lab.yourdomain.com. You should see the Ask AI page.
+Known gotcha: answers can take 15–90 s (your README says 5 min max). Tunnel/proxy timeouts may cut off very long streaming answers. Fix by limiting num_predict in ai.py, or by using Tailscale Funnel below, which has no such short timeout. Test a "Full detailed analysis" early.
+No-domain alternative: Tailscale Funnel (also free)
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up --ssh
+Log in with Google/GitHub. In the Tailscale admin console, enable Funnel, then:
+tailscale funnel 8000
+You get a permanent public https://<jetson-name>.<your-tailnet>.ts.net URL. You can also restrict who has an account. Upload speed still matters.
+Security checklist before going public:
+- Replace change-this-secret with a long random token in .env (e.g. openssl rand -hex 32).
+- Put Cloudflare Access or Tailscale auth in front — don't rely only on the app token.
+- Restrict CORS to your real URL.
+- Add the concurrency limit from Phase 0.
+- Check your internet upload speed (speedtest-cli): live MJPEG video uses it. If it's low, add a downscaled remote-preview endpoint or disable live video for remote users, keeping still frames + AI.
+Phase 4 — Updates: both automatic and manual
+Path A (recommended for one Jetson): Git + local rebuild
+Your Jetson is the only machine that needs updating. GitHub stores the code; the Jetson checks for new versions on a schedule. Nothing is uploaded to users.
+update.sh (new, make executable with chmod +x):
+#!/usr/bin/env bash
+set -euo pipefail
+cd /home/nvidia/askai
+git fetch --quiet
+LOCAL=$(git rev-parse HEAD)
+REMOTE=$(git rev-parse origin/main)
+if [ "$LOCAL" != "$REMOTE" ]; then
+  git pull --ff-only
+  docker compose build                 # only changed layers are rebuilt
+  docker compose up -d                 # replaces container with no downtime gap worth worrying about
+  echo "$(date -Is) updated $LOCAL -> $REMOTE" >> update.log
+else
+  echo "$(date -Is) already up to date"
+fi
+Automatic — systemd timer (runs nightly, survives reboots):
+/etc/systemd/system/askai-update.service:
+[Unit]
+Description=Update Ask AI app
+[Service]
+Type=oneshot
+WorkingDirectory=/home/nvidia/askai
+ExecStart=/home/nvidia/askai/update.sh
+/etc/systemd/system/askai-update.timer:
+[Unit]
+Description=Check for Ask AI updates daily
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+sudo systemctl daemon-reload
+sudo systemctl enable --now askai-update.timer
+systemctl list-timers | grep askai
+Manual — any time, from anywhere (SSH into the Jetson):
+~/askai/update.sh
+curl http://localhost:8000/version   # confirm the new version
+Users just refresh their browser. This satisfies "both": nightly auto-update + manual on-demand.
+Path B (optional, if you later get more Jetsons): GHCR + Watchtower
+If you want a real registry instead of local builds:
+1. GitHub Actions workflow (.github/workflows/release.yml) that triggers on a tag like v1.2.0, uses docker/setup-qemu-action + docker/setup-buildx-action to build linux/arm64, and pushes to ghcr.io/<you>/askai:v1.2.0 and :latest using the built-in GITHUB_TOKEN.
+2. On each Jetson, run Watchtower alongside the app:
+docker run -d --name watchtower \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -e WATCHTOWER_POLL_INTERVAL=3600 \
+  containrrr/watchtower askai
+It checks GHCR hourly and restarts the container when a new image appears.
+3. Release flow becomes: git tag v1.2.0 && git push --tags → GitHub builds and uploads only changed layers → all devices pull automatically.
+Start with Path A. Add Path B only if you end up managing multiple devices.
+Phase 5 — The OpenFlexure "embedded UI" asset, explained simply
+You have two different web interfaces:
+1. ui/ (the folder) — your own standalone app at http://askai-jetson:8000. It has the full toolset: draw a selection box, click-to-identify, cell counting, PDF/Word reports. This is the one remote users will use through the public link. It's part of the Docker container and updates with it.
+2. ui/embedded/ask-ai-ui.js — a modified JavaScript file that was copied onto the microscope's own web server (192.168.0.23:5000). It adds "Ask AI / QR Share / Report" tabs inside OpenFlexure Connect's interface. That internet address is on the microscope, not the Jetson, and it's reachable only on your LAN. It is not in the Docker image. It's updated manually using the scp/ssh commands in your README, and because browsers cache it, you must bump the ?v=pixel-tabs-5 number in the microscope's index.html each time.
+What to do: for your remote users, ignore #2 initially — expose the standalone app (#1). If later you want them to control the microscope through OpenFlexure's own UI, you'd need a second tunnel pointing at 192.168.0.23:5000 plus a small update-embedded.sh script that runs the existing scp copy command and bumps the cache-buster. I can write that script as an optional Phase 6.
+Phase 6 — Running it reliably
+- Uptime alerting: free UptimeRobot pinging https://lab.yourdomain.com/health every 5 minutes → email you if the Jetson goes offline.
+- Logs: docker logs -f askai (app), journalctl -u cloudflared -f (tunnel).
+- Model persistence: Ollama's model stays on the Jetson host (~/.ollama) and is untouched by container updates — this is why updates are fast and small.
+- Backups: keep .env, update.log, and your Git remote safe. Everything else is reproducible from GitHub.
+- Queueing: with the single ai_lock in your code, remote users are served one at a time. The semaphore + a friendly "AI busy, try again" message prevents a bad experience.
+- Costs: Cloudflare Tunnel free; domain ~$10–12/year; Tailscale Funnel free; GitHub free; your existing Jetson + home internet. No per-user cost.
+Tools summary
+Tool	Role
+Git + GitHub	Store versions; every change is a commit; only diffs are transferred
+Docker + Docker Compose	Package app + libraries; rebuild only changed layers; auto-restart
+NVIDIA Container Toolkit	Let containerized Cellpose/OpenCV use the Jetson GPU
+Cloudflare Tunnel (or Tailscale Funnel)	Free public https link, no port forwarding, hides your IP
+Cloudflare Access / Tailscale auth	Only your approved users can access
+systemd timer + update.sh	Automatic nightly updates; manual script when you want
+GitHub Actions + GHCR + Watchtower	Optional upgrade for pushing images to multiple devices
+Ollama (on host)	Serves the vision model; kept outside Docker so updates stay small
+UptimeRobot	Free monitoring/alerting

@@ -1,0 +1,13 @@
+[Unit]
+Description=Ask AI wake agent (starts the backend on demand)
+After=docker.service
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia/askai
+ExecStart=/usr/bin/python3 /home/nvidia/askai/wake_server.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

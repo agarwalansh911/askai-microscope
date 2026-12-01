@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for and install Ask AI updates
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/nvidia/askai
+ExecStart=/home/nvidia/askai/update.sh

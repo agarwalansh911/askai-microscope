@@ -4,17 +4,19 @@
  * The two rail buttons behave like the microscope's own tabs: their content
  * lives in #container-left as a normal .ofm-tab panel, not in a modal overlay.
  * There is no region selection - the live frame itself is sent to the Jetson
- * backend at http://askai-jetson.local:8000.
+ * backend. The default URL is the free Tailscale Funnel, so the same tab works
+ * on the LAN and from another state without changing settings.
  */
 (() => {
   "use strict";
 
   const OF_API = "/api/v3";
   const LS = "openflexure.askAi.pixel.v1";
-  const DEFAULT_SERVER = "http://askai-jetson.local:8000";
+  const DEFAULT_SERVER = "https://askai-jetson.taile64b8a.ts.net";
+  const DEFAULT_WAKE = DEFAULT_SERVER + "/wake";
 
   const state = Object.assign(
-    { server: DEFAULT_SERVER, token: "change-this-secret", history: [], lastImageB64: "" },
+    { server: DEFAULT_SERVER, wake: DEFAULT_WAKE, token: "change-this-secret", history: [], lastImageB64: "" },
     JSON.parse(localStorage.getItem(LS) || "{}"),
   );
   if (!Array.isArray(state.history)) state.history = [];
@@ -29,6 +31,42 @@
   const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const base = () => String(state.server || DEFAULT_SERVER).replace(/\/+$/, "");
+  const wakeBase = () => String(state.wake || DEFAULT_WAKE).replace(/\/+$/, "");
+
+  // Ask the tiny wake agent to start the Docker backend, then wait for /health.
+  async function wakeStart() {
+    const r = await fetch(wakeBase() + "/start", {
+      headers: { "x-token": state.token },
+      signal: timeoutSignal(15000),
+    });
+    await ensure(r);
+    return r.json();
+  }
+  async function waitForBackend(onProgress) {
+    for (let i = 0; i < 20; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        const d = await (await jetson("/health", { signal: timeoutSignal(3000) })).json();
+        if (d.ollama) return true;
+      } catch (_) { /* still starting */ }
+      if (onProgress) onProgress(i + 1);
+    }
+    return false;
+  }
+  function startFromPill(pill) {
+    pill.className = "pai-pill";
+    pill.textContent = "STARTING...";
+    wakeStart()
+      .then(() => waitForBackend())
+      .then((ok) => {
+        pill.className = "pai-pill " + (ok ? "on" : "bad");
+        pill.textContent = ok ? "AI ONLINE" : "NOT READY - CHECK SETTINGS";
+      })
+      .catch((e) => {
+        pill.className = "pai-pill bad";
+        pill.textContent = "START FAILED - " + friendly(e).slice(0, 36);
+      });
+  }
 
   function friendly(error) {
     const m = String((error && error.message) || error || "");
@@ -245,8 +283,21 @@
     root.appendChild(body);
     panel.appendChild(root);
     jetson("/health", { signal: timeoutSignal(6000) }).then((r) => r.json())
-      .then((d) => { pill.className = "pai-pill " + (d.ollama ? "on" : "bad"); pill.textContent = d.ollama ? "AI ONLINE" : "AI OFFLINE"; })
-      .catch(() => { pill.className = "pai-pill bad"; pill.textContent = "AI OFFLINE"; });
+      .then((d) => {
+        if (d.ollama) {
+          pill.className = "pai-pill on";
+          pill.textContent = "AI ONLINE";
+        } else {
+          pill.className = "pai-pill bad";
+          pill.textContent = "AI OFFLINE - CLICK TO START";
+          pill.onclick = () => startFromPill(pill);
+        }
+      })
+      .catch(() => {
+        pill.className = "pai-pill bad";
+        pill.textContent = "AI OFFLINE - CLICK TO START";
+        pill.onclick = () => startFromPill(pill);
+      });
     return { panel: panel, body: body, pill: pill };
   }
 
@@ -340,10 +391,38 @@
     const details = el("details", "pai-details");
     details.appendChild(el("summary", "", "SERVER SETTINGS"));
     const srv = el("input"); srv.type = "text"; srv.value = state.server; srv.title = "AI server URL";
+    const wke = el("input"); wke.type = "text"; wke.value = state.wake; wke.title = "Wake URL (/wake)";
     const tok = el("input"); tok.type = "text"; tok.value = state.token; tok.title = "Token";
     const save = el("button", "pai-btn", "SAVE");
-    save.onclick = () => { state.server = srv.value.trim(); state.token = tok.value.trim(); saveSettings(); save.textContent = "SAVED!"; setTimeout(() => (save.textContent = "SAVE"), 1200); };
-    const srow = el("div", "pai-row"); srow.append(srv, tok, save);
+    save.onclick = () => {
+      state.server = srv.value.trim();
+      state.wake = wke.value.trim();
+      state.token = tok.value.trim();
+      saveSettings();
+      save.textContent = "SAVED!";
+      setTimeout(() => (save.textContent = "SAVE"), 1200);
+    };
+    const startBtn = el("button", "pai-btn blue", "START AI");
+    startBtn.onclick = async () => {
+      startBtn.textContent = "STARTING...";
+      try {
+        state.server = srv.value.trim();
+        state.wake = wke.value.trim();
+        state.token = tok.value.trim();
+        saveSettings();
+        await wakeStart();
+        const ok = await waitForBackend((n) => { startBtn.textContent = "WAIT " + n + "/20"; });
+        status.textContent = ok ? "AI SERVER READY." : "Started, but not responding yet - retry.";
+        if (ok && ui.pill) {
+          ui.pill.className = "pai-pill on";
+          ui.pill.textContent = "AI ONLINE";
+        }
+      } catch (e) {
+        status.textContent = "START FAILED: " + friendly(e);
+      }
+      startBtn.textContent = "START AI";
+    };
+    const srow = el("div", "pai-row"); srow.append(srv, wke, tok, save, startBtn);
     details.append(srow);
     chatCard.append(chat, chips, input, askBtn, status, details);
     left.appendChild(chatCard);

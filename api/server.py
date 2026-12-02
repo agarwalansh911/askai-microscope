@@ -1,4 +1,4 @@
-import asyncio, io, json, base64, datetime, threading, time, os, shutil
+import asyncio, io, json, base64, datetime, threading, time, os, shutil, hashlib
 import cv2, numpy as np, requests
 from typing import List, Optional
 from fastapi import FastAPI, Request, UploadFile, File, Form, Header, HTTPException
@@ -7,7 +7,9 @@ from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-import ai, counting, config
+import ai, counting, config, store
+
+store.init_db()
 
 TOKEN = os.environ["ASKAI_TOKEN"]
 if TOKEN in ("", "change-this-secret", "change-me-to-a-long-random-string"):
@@ -105,7 +107,24 @@ async def read_inputs(crop, full):
     # makes the model write two separate analyses instead of one.
     raw = await limited_read(full if full is not None else crop)
     warns = warnings_for(raw)
-    return [prep(raw, 1400)], warns
+    return [prep(raw, 1400)], warns, raw
+
+
+def cache_key(raw, question, magnification, sample):
+    basis = "|".join([question, magnification, sample, ai.MODEL, ai.PROMPT_VERSION,
+                      ai.REFERENCE_CARD_VERSION]).encode()
+    return hashlib.sha256(raw + basis).hexdigest()
+
+
+def answer_versions():
+    return {
+        "app": os.environ.get("ASKAI_VERSION", "dev"),
+        "api": "1.0",
+        "model": ai.MODEL,
+        "model_hash": ai.model_hash(),
+        "prompt": ai.PROMPT_VERSION,
+        "reference_card": ai.REFERENCE_CARD_VERSION,
+    }
 
 @app.get("/health")
 def health():
@@ -123,12 +142,7 @@ def health():
 @app.get("/version")
 def version():
     # Clients must check api major: additive fields are safe, removals are not.
-    return {
-        "app": os.environ.get("ASKAI_VERSION", "dev"),
-        "api": "1.0",
-        "model": ai.MODEL,
-        "prompt": ai.PROMPT_VERSION,
-    }
+    return answer_versions()
 
 @app.post("/ask")
 async def ask(crop: UploadFile = File(...), full: Optional[UploadFile] = File(None),
@@ -136,7 +150,15 @@ async def ask(crop: UploadFile = File(...), full: Optional[UploadFile] = File(No
               sample: str = Form(""), count_info: str = Form(""),
               x_token: str = Header("")):
     check(x_token)
-    imgs, warns = await read_inputs(crop, full)
+    imgs, warns, raw = await read_inputs(crop, full)
+    key = cache_key(raw, question, magnification, sample)
+    v = answer_versions()
+    cached = store.cache_get(key)
+    if cached:
+        store.record(v["app"], v["api"], v["model"], v["model_hash"], v["prompt"],
+                     v["reference_card"], question, 0, warns, cached=1)
+        return {"answer": cached, "warnings": warns, "seconds": 0,
+                "cached": True, "versions": v}
     info = json.loads(count_info) if count_info else None
     prompt = ai.build_prompt(question, magnification, sample, info, len(imgs))
     t0 = time.time()
@@ -151,7 +173,12 @@ async def ask(crop: UploadFile = File(...), full: Optional[UploadFile] = File(No
         raise HTTPException(502, f"AI error: {e}")
     finally:
         ai_lock.release()
-    return {"answer": answer, "warnings": warns, "seconds": round(time.time() - t0, 1)}
+    elapsed = round(time.time() - t0, 1)
+    store.cache_put(key, answer)
+    store.record(v["app"], v["api"], v["model"], v["model_hash"], v["prompt"],
+                 v["reference_card"], question, elapsed, warns)
+    return {"answer": answer, "warnings": warns, "seconds": elapsed,
+            "cached": False, "versions": v}
 
 @app.post("/ask_stream")
 async def ask_stream(request: Request, crop: UploadFile = File(...), full: Optional[UploadFile] = File(None),
@@ -159,13 +186,24 @@ async def ask_stream(request: Request, crop: UploadFile = File(...), full: Optio
                      sample: str = Form(""), count_info: str = Form(""),
                      x_token: str = Header("")):
     check(x_token)
-    imgs, warns = await read_inputs(crop, full)
+    imgs, warns, raw = await read_inputs(crop, full)
+    key = cache_key(raw, question, magnification, sample)
+    v = answer_versions()
+    cached = store.cache_get(key)
     info = json.loads(count_info) if count_info else None
     prompt = ai.build_prompt(question, magnification, sample, info, len(imgs))
+    t0 = time.time()
 
     async def gen():
         for w in warns:
             yield "data: " + json.dumps({"text": "⚠ " + w + "\n\n"}) + "\n\n"
+        if cached:
+            store.record(v["app"], v["api"], v["model"], v["model_hash"], v["prompt"],
+                         v["reference_card"], question, 0, warns, cached=1)
+            yield "data: " + json.dumps({"text": cached}) + "\n\n"
+            yield "data: " + json.dumps({"done": True, "answer": cached,
+                                         "cached": True, "versions": v}) + "\n\n"
+            return
         if not ai.model_loaded():
             yield "data: " + json.dumps({"text": "AI is warming up - first answer can take 60-90s.\n\n"}) + "\n\n"
         ok, depth = await acquire_ai_slot()
@@ -177,7 +215,16 @@ async def ask_stream(request: Request, crop: UploadFile = File(...), full: Optio
         try:
             it = ai.stream_chunks(prompt, imgs)
             while True:
-                chunk = await asyncio.to_thread(next, it, None)
+                if await request.is_disconnected():
+                    break
+                try:
+                    # A dropped browser must not leave ai_lock held forever:
+                    # bound the blocking read and let finally release the slot.
+                    chunk = await asyncio.wait_for(
+                        asyncio.to_thread(next, it, None), timeout=150)
+                except asyncio.TimeoutError:
+                    yield "data: " + json.dumps({"error": "AI timed out - please retry"}) + "\n\n"
+                    break
                 if chunk is None:
                     break
                 if await request.is_disconnected():
@@ -192,7 +239,14 @@ async def ask_stream(request: Request, crop: UploadFile = File(...), full: Optio
                 await asyncio.to_thread(it.close)
             if acquired:
                 ai_lock.release()
-        yield "data: " + json.dumps({"done": True, "answer": "".join(got)}) + "\n\n"
+        answer = "".join(got)
+        if answer:
+            store.cache_put(key, answer)
+        store.record(v["app"], v["api"], v["model"], v["model_hash"], v["prompt"],
+                     v["reference_card"], question, round(time.time() - t0, 1), warns,
+                     queue_waiting=depth)
+        yield "data: " + json.dumps({"done": True, "answer": answer,
+                                     "cached": False, "versions": v}) + "\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 

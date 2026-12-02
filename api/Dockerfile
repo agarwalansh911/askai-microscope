@@ -15,7 +15,7 @@ RUN pip3 install --break-system-packages --no-cache-dir -r requirements.txt \
 # cellpose was installed with --no-deps, so PyTorch must be added explicitly.
 RUN pip3 install --break-system-packages --no-cache-dir torch==2.15.0 torchvision==0.29.2
 
-COPY ai.py server.py counting.py config.py ./
+COPY ai.py server.py counting.py config.py store.py ./
 ENV CELLPOSE_LOCAL_MODELS_PATH=/models/cellpose
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \

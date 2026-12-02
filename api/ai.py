@@ -6,6 +6,7 @@ import os
 OLLAMA = os.environ.get("OLLAMA_URL", os.environ.get("ASKAI_OLLAMA_URL", "http://localhost:11434"))
 MODEL = os.environ.get("MODEL_NAME", os.environ.get("ASKAI_MODEL", "qwen2.5vl:7b"))
 PROMPT_VERSION = "v1"
+REFERENCE_CARD_VERSION = os.environ.get("ASKAI_REFERENCE_CARD_VERSION", "v1")
 
 THINK_OPEN, THINK_CLOSE = "<unused94>", "<unused95>"
 
@@ -154,6 +155,17 @@ def ollama_alive():
         return requests.get(OLLAMA + "/api/tags", timeout=2).ok
     except Exception:
         return False
+
+
+def model_hash():
+    """Short digest of the loaded model, recorded with every answer."""
+    try:
+        for m in requests.get(OLLAMA + "/api/tags", timeout=2).json().get("models", []):
+            if m.get("name") == MODEL:
+                return str(m.get("digest") or m.get("id") or "unknown")[:12]
+    except Exception:
+        pass
+    return "unknown"
 
 
 def model_loaded():

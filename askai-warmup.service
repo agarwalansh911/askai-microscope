@@ -1,0 +1,12 @@
+[Unit]
+Description=Warm up the Ask AI vision model after boot
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/nvidia/askai
+ExecStart=/home/nvidia/askai/warmup.sh
+
+[Install]
+WantedBy=multi-user.target

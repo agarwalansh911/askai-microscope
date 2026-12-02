@@ -9,6 +9,7 @@ __pycache__/
 
 # Local data and model weights (never commit; ship separately)
 data/
+eval/slides/
 
 # Logs and runtime junk
 *.log

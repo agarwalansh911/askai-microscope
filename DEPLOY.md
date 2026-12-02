@@ -59,6 +59,13 @@ OpenFlexure's embedded **Ask AI / QR Share / Report** tabs are the interface.
 - `/health` also reports `model_loaded`, free memory, free disk and queue depth.
 - Docker logs rotate at 10 MB × 3 files. `backup.sh` runs before every update and keeps 14 days of state snapshots in `~/askai-backups`.
 
+## Phase 3 quality gate
+
+- Every answer is recorded in `data/db/askai.db` with app, API, model (+ hash), prompt and reference-card versions. Repeated image+question pairs are served from an answer cache.
+- `eval/fetch_slides.py` and `eval/capture_extra.py` build a 30+ slide set; label `eval/manifest.csv` with the key term each answer must contain.
+- `eval/run_eval.py --out eval/results/baseline.json` then `eval/compare.py baseline.json candidate.json` gates releases (accuracy, latency, errors).
+- `OLLAMA_NUM_PARALLEL=1` protects memory; `askai-warmup.service` loads the model into GPU after boot.
+
 ## Updates (automatic + manual)
 
 - Nightly: systemd timer `askai-update.timer` (03:17, `Persistent=true`).

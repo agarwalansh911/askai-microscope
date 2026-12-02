@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+python-multipart
+requests
+pillow
+opencv-python-headless
+scikit-image
+scipy
+reportlab
+pydantic

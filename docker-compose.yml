@@ -1,12 +1,27 @@
 services:
-  askai:
-    build: .
-    image: askai:local
-    container_name: askai
-    network_mode: host
+  model:
+    image: ollama/ollama:latest      # pin a specific version before shipping
     runtime: nvidia
-    environment:
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
-    env_file: .env
     restart: unless-stopped
+    environment:
+      - OLLAMA_KEEP_ALIVE=30m
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_FLASH_ATTENTION=1
+    volumes:
+      - ./data/ollama:/root/.ollama
+    # no "ports": only reachable by other containers
+
+  api:
+    build: ./api
+    runtime: nvidia
+    restart: unless-stopped
+    depends_on: [model]
+    environment:
+      - OLLAMA_URL=http://model:11434
+      - MODEL_NAME=dcarrascosa/medgemma-1.5-4b-it:Q8_0
+      - ASKAI_TOKEN=${ASKAI_TOKEN}
+    volumes:
+      - ./data/db:/data
+      - ./data/models:/models
+    ports:
+      - "8000:8000"

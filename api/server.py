@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 import ai, counting, config
 
-TOKEN = config.TOKEN
+TOKEN = os.environ["ASKAI_TOKEN"]
 ai_lock = threading.Lock()
 frame_lock = threading.Lock()   # OpenFlexure only handles one capture action at a time
 
@@ -55,12 +55,12 @@ def warnings_for(raw: bytes):
     return w
 
 async def read_inputs(crop, full):
-    cb = await crop.read()
-    warns = warnings_for(cb)
-    imgs = [prep(cb, 1400)]
-    if full is not None:
-        imgs.append(prep(await full.read(), 1400))
-    return imgs, warns
+    # Send ONE image only. The embedded microscope UI has no region selection:
+    # "crop" and "full" are two captures of the same slide, and sending both
+    # makes the model write two separate analyses instead of one.
+    raw = await full.read() if full is not None else await crop.read()
+    warns = warnings_for(raw)
+    return [prep(raw, 1400)], warns
 
 @app.get("/health")
 def health():

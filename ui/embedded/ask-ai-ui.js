@@ -860,19 +860,31 @@
 
   // ------------------------------------------------------------------ bootstrap
   function init() {
-    if (!document.getElementById("switcher-left")) return;
+    if (!document.getElementById("switcher-left")) return false;
     TABS.forEach(addRailButton);
     // Keep our panels hidden when the user switches to a native microscope tab.
     document.querySelectorAll("#switcher-left a").forEach((a) => {
       if (TABS.some((t) => t.id === a.id)) return;
       a.addEventListener("click", leaveOurTabs, true);
     });
+    return true;
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
+  // OpenFlexure's Vue app can take a long time to mount on a slow link. Keep
+  // retrying for 60 seconds instead of giving up after 15.
   let tries = 0;
   const watcher = setInterval(() => {
-    if (!document.getElementById("ask-ai-tab-icon") && document.getElementById("switcher-left") && tries++ < 60) init();
-    else clearInterval(watcher);
+    if (document.getElementById("ask-ai-tab-icon")) {
+      clearInterval(watcher);
+      // ?askai=1 makes the upgraded panel visible immediately on open.
+      if (/[?&]askai=1/.test(location.search)) {
+        const icon = document.getElementById("ask-ai-tab-icon");
+        setTimeout(() => icon.click(), 800);
+      }
+      return;
+    }
+    if (document.getElementById("switcher-left")) init();
+    if (tries++ > 240) clearInterval(watcher);   // 240 × 250ms = 60s
   }, 250);
 })();

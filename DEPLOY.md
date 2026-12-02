@@ -49,6 +49,16 @@ OpenFlexure's embedded **Ask AI / QR Share / Report** tabs are the interface.
   then poll `/health` until ready.
 - Manual start from the Jetson: `docker compose up -d askai`
 
+## Phase 2 safeguards
+
+- The API refuses to start with a placeholder/shared token; each box needs a unique `ASKAI_TOKEN`.
+- Uploads are capped at 8 MB and 8000 px (HTTP 413).
+- At most 3 requests may wait for the single AI slot; further requests get HTTP 503 "AI busy".
+- The first answer shows "AI is warming up" until the model is resident on the GPU.
+- `/version` reports app/model/prompt versions; the embedded UI shows an API mismatch warning in SERVER SETTINGS.
+- `/health` also reports `model_loaded`, free memory, free disk and queue depth.
+- Docker logs rotate at 10 MB × 3 files. `backup.sh` runs before every update and keeps 14 days of state snapshots in `~/askai-backups`.
+
 ## Updates (automatic + manual)
 
 - Nightly: systemd timer `askai-update.timer` (03:17, `Persistent=true`).

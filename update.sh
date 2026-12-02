@@ -4,6 +4,9 @@
 set -euo pipefail
 cd /home/nvidia/askai
 
+# Phase 2: always keep a recovery point before changing running software.
+./backup.sh
+
 git fetch --quiet
 LOCAL=$(git rev-parse HEAD)
 REMOTE=$(git rev-parse origin/main)

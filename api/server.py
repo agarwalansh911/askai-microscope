@@ -1,4 +1,4 @@
-import asyncio, io, json, base64, datetime, threading, time, os
+import asyncio, io, json, base64, datetime, threading, time, os, shutil
 import cv2, numpy as np, requests
 from typing import List, Optional
 from fastapi import FastAPI, Request, UploadFile, File, Form, Header, HTTPException
@@ -10,8 +10,43 @@ from pydantic import BaseModel
 import ai, counting, config
 
 TOKEN = os.environ["ASKAI_TOKEN"]
+if TOKEN in ("", "change-this-secret", "change-me-to-a-long-random-string"):
+    raise RuntimeError("ASKAI_TOKEN must be a unique, strong per-device token")
 ai_lock = threading.Lock()
 frame_lock = threading.Lock()   # OpenFlexure only handles one capture action at a time
+
+# Phase 2 limits: one answer at a time, a short waiting line, bounded uploads.
+MAX_UPLOAD_BYTES = int(os.environ.get("ASKAI_MAX_UPLOAD_MB", "8")) * 1024 * 1024
+MAX_IMAGE_SIDE = int(os.environ.get("ASKAI_MAX_IMAGE_SIDE", "8000"))
+MAX_QUEUED = int(os.environ.get("ASKAI_MAX_QUEUE", "3"))
+queue_lock = threading.Lock()
+queued = 0
+
+
+async def acquire_ai_slot():
+    """Return (True, 0) after taking ai_lock, or (False, depth) if the line is full."""
+    global queued
+    with queue_lock:
+        if queued >= MAX_QUEUED:
+            return False, queued
+        queued += 1
+    try:
+        await asyncio.to_thread(ai_lock.acquire)
+        return True, 0
+    finally:
+        with queue_lock:
+            queued -= 1
+
+
+def free_memory_mb():
+    try:
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return None
 
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"],
@@ -54,21 +89,46 @@ def warnings_for(raw: bytes):
         w.append("Selected area is very small. Draw a bigger box for a better answer.")
     return w
 
+async def limited_read(upload):
+    raw = await upload.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"image too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)")
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if img is not None and max(img.shape[:2]) > MAX_IMAGE_SIDE:
+        raise HTTPException(413, f"image dimensions too large (max {MAX_IMAGE_SIDE} px)")
+    return raw
+
+
 async def read_inputs(crop, full):
     # Send ONE image only. The embedded microscope UI has no region selection:
     # "crop" and "full" are two captures of the same slide, and sending both
     # makes the model write two separate analyses instead of one.
-    raw = await full.read() if full is not None else await crop.read()
+    raw = await limited_read(full if full is not None else crop)
     warns = warnings_for(raw)
     return [prep(raw, 1400)], warns
 
 @app.get("/health")
 def health():
-    return {"ollama": ai.ollama_alive(), "model": ai.MODEL}
+    return {
+        "ollama": ai.ollama_alive(),
+        "model": ai.MODEL,
+        "model_loaded": ai.model_loaded(),
+        "app_version": os.environ.get("ASKAI_VERSION", "dev"),
+        "api_version": "1.0",
+        "free_memory_mb": free_memory_mb(),
+        "free_disk_gb": round(shutil.disk_usage("/").free / 1_000_000_000, 1),
+        "queue_waiting": queued,
+    }
 
 @app.get("/version")
 def version():
-    return {"version": os.environ.get("ASKAI_VERSION", "dev")}
+    # Clients must check api major: additive fields are safe, removals are not.
+    return {
+        "app": os.environ.get("ASKAI_VERSION", "dev"),
+        "api": "1.0",
+        "model": ai.MODEL,
+        "prompt": ai.PROMPT_VERSION,
+    }
 
 @app.post("/ask")
 async def ask(crop: UploadFile = File(...), full: Optional[UploadFile] = File(None),
@@ -80,10 +140,12 @@ async def ask(crop: UploadFile = File(...), full: Optional[UploadFile] = File(No
     info = json.loads(count_info) if count_info else None
     prompt = ai.build_prompt(question, magnification, sample, info, len(imgs))
     t0 = time.time()
-    # full_answer blocks for 10-90s. Run it in a thread so one /ask cannot
-    # freeze the event loop and make every other endpoint appear offline.
-    acquired = await asyncio.to_thread(ai_lock.acquire)
+    ok, depth = await acquire_ai_slot()
+    if not ok:
+        raise HTTPException(503, f"AI busy - {depth} requests already waiting. Try again shortly.")
     try:
+        # full_answer blocks for 10-90s. Run it in a thread so one /ask cannot
+        # freeze the event loop and make every other endpoint appear offline.
         answer = await asyncio.to_thread(ai.full_answer, prompt, imgs)
     except Exception as e:
         raise HTTPException(502, f"AI error: {e}")
@@ -104,9 +166,15 @@ async def ask_stream(request: Request, crop: UploadFile = File(...), full: Optio
     async def gen():
         for w in warns:
             yield "data: " + json.dumps({"text": "⚠ " + w + "\n\n"}) + "\n\n"
-        got, it, acquired = [], None, False
+        if not ai.model_loaded():
+            yield "data: " + json.dumps({"text": "AI is warming up - first answer can take 60-90s.\n\n"}) + "\n\n"
+        ok, depth = await acquire_ai_slot()
+        if not ok:
+            yield "data: " + json.dumps({"error": f"AI busy - {depth} requests waiting. Try again shortly."}) + "\n\n"
+            yield "data: " + json.dumps({"done": True, "answer": ""}) + "\n\n"
+            return
+        got, it, acquired = [], None, True   # ai_lock already acquired above
         try:
-            acquired = await asyncio.to_thread(ai_lock.acquire)
             it = ai.stream_chunks(prompt, imgs)
             while True:
                 chunk = await asyncio.to_thread(next, it, None)
@@ -133,7 +201,10 @@ def count(crop: UploadFile = File(...), method: str = Form("cellpose"),
           min_area: int = Form(80), exclude_edges: bool = Form(True),
           um_per_px: float = Form(0), x_token: str = Header("")):
     check(x_token)
-    img = cv2.imdecode(np.frombuffer(crop.file.read(), np.uint8), cv2.IMREAD_COLOR)
+    raw = crop.file.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"image too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)")
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise HTTPException(400, "could not read image")
     return counting.count_cells(img, method, min_area, exclude_edges, um_per_px or None)

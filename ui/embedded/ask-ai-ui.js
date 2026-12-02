@@ -73,9 +73,11 @@
     if (error && error.name === "AbortError") return "TIMEOUT - the model is slow on a cold start. Try again.";
     if (/HTTP 401/.test(m)) return "AUTH FAILED (401) - check the token in Settings.";
     if (/HTTP 404/.test(m)) return "AI API NOT FOUND - check the server URL in Settings.";
+    if (/HTTP (429|503)/.test(m)) return "AI BUSY - " + (m.split(" - ")[1] || "try again shortly");
+    if (/HTTP 413/.test(m)) return "IMAGE TOO LARGE - use a smaller crop or slide image.";
     if (/HTTP 5\d\d/.test(m)) return "AI SERVER ERROR: " + m;
     if (/Failed to fetch|NetworkError|Load failed/i.test(m))
-      return "SERVER OFFLINE at " + base() + " - check that server.py is running on the Jetson.";
+      return "BOX NOT FOUND at " + base() + " - check the link, or press START AI.";
     return m || "Something went wrong.";
   }
   async function ensure(res) {
@@ -424,6 +426,17 @@
     };
     const srow = el("div", "pai-row"); srow.append(srv, wke, tok, save, startBtn);
     details.append(srow);
+    const versionBadge = el("div", "pai-note", "API: checking...");
+    details.append(versionBadge);
+    fetch(base() + "/version", { signal: timeoutSignal(6000) })
+      .then((r) => r.json())
+      .then((v) => {
+        const major = String(v.api || "").split(".")[0];
+        versionBadge.textContent = major === "1"
+          ? "API v" + v.api + " · model " + (v.model || "") + " · prompt " + (v.prompt || "")
+          : "API VERSION MISMATCH (" + (v.api || "?") + ") - update the AI box";
+      })
+      .catch(() => { versionBadge.textContent = "API: unavailable (box not found)"; });
     chatCard.append(chat, chips, input, askBtn, status, details);
     left.appendChild(chatCard);
 

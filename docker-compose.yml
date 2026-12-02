@@ -3,6 +3,11 @@ services:
     image: ollama/ollama:latest      # pin a specific version before shipping
     runtime: nvidia
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
@@ -17,6 +22,11 @@ services:
     build: ./api
     runtime: nvidia
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on: [model]
     env_file: .env
     environment:

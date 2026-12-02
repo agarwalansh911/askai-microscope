@@ -5,6 +5,7 @@ import os
 # fallbacks so the service still works with the previous configuration.
 OLLAMA = os.environ.get("OLLAMA_URL", os.environ.get("ASKAI_OLLAMA_URL", "http://localhost:11434"))
 MODEL = os.environ.get("MODEL_NAME", os.environ.get("ASKAI_MODEL", "qwen2.5vl:7b"))
+PROMPT_VERSION = "v1"
 
 THINK_OPEN, THINK_CLOSE = "<unused94>", "<unused95>"
 
@@ -151,5 +152,16 @@ def stream_chunks(prompt, images_bytes):
 def ollama_alive():
     try:
         return requests.get(OLLAMA + "/api/tags", timeout=2).ok
+    except Exception:
+        return False
+
+
+def model_loaded():
+    """True when the configured model is already resident on the GPU."""
+    try:
+        data = requests.get(OLLAMA + "/api/ps", timeout=2).json()
+        name = MODEL.split(":")[0]
+        return any(str(m.get("name", "")).split(":")[0] == name
+                   for m in data.get("models", []))
     except Exception:
         return False

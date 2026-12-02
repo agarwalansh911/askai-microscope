@@ -1,5 +1,7 @@
 FROM nvcr.io/nvidia/base/ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1
+ARG VERSION=dev
+ENV ASKAI_VERSION=$VERSION
 
 # The NVIDIA base image has no Python tooling; install it before pip.
 RUN apt-get update && apt-get install -y \

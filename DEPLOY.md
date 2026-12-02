@@ -93,6 +93,15 @@ sudo tailscale funnel --bg --set-path=/wake 8001
 sudo tailscale funnel --bg --tcp=8080 tcp://192.168.0.23:5000
 ```
 
+## Phase 4 releases and updates
+
+- `VERSION` holds the current release (never rely on `latest`). Pushing a `v*` tag also builds `linux/arm64` via `.github/workflows/release.yml` and publishes to GHCR.
+- Publish from the Orin natively: `./release.sh publish 1.4.2`.
+- Deploy / verify / auto-rollback: `./release.sh update 1.4.2`; go back with `./release.sh rollback`.
+- Offline schools: `./make-offline.sh 1.4.2` writes a gzipped image kit and instructions to `~/askai-releases`; ship model weights as a folder.
+- New box setup: `./first-boot.sh` generates a unique token if needed, installs/enables services, starts the stack and prints the URL.
+- **No Watchtower** — silent updates during exams are unacceptable. Updates are explicit or scheduled and reversible.
+
 ## Security notes
 
 - `.env` holds the real token; it is git-ignored. The embedded asset gets the

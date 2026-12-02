@@ -1,6 +1,6 @@
 services:
   model:
-    image: ollama/ollama:latest      # pin a specific version before shipping
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}   # pin via .env before shipping
     runtime: nvidia
     restart: unless-stopped
     logging:
@@ -20,7 +20,10 @@ services:
     # no "ports": only reachable by other containers
 
   api:
-    build: ./api
+    build:
+      context: ./api
+      args:
+        VERSION: ${ASKAI_VERSION:-1.4.2}
     runtime: nvidia
     restart: unless-stopped
     logging:

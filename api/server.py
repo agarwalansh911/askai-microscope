@@ -144,6 +144,14 @@ def version():
     # Clients must check api major: additive fields are safe, removals are not.
     return answer_versions()
 
+@app.post("/admin/delete-data")
+def delete_data(x_token: str = Header("")):
+    """Privacy control: remove all AI-derived student data from this box."""
+    check(x_token)
+    store.purge()
+    return {"deleted": True}
+
+
 @app.post("/ask")
 async def ask(crop: UploadFile = File(...), full: Optional[UploadFile] = File(None),
               question: str = Form(""), magnification: str = Form(""),

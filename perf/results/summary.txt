@@ -1,0 +1,1 @@
+{"avg_ttft_s": 19.7, "avg_total_s": 33.0, "avg_tokens_per_s": 7.3, "errors": 0}

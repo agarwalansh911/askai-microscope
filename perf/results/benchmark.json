@@ -1,0 +1,34 @@
+{
+  "summary": {
+    "avg_ttft_s": 19.7,
+    "avg_total_s": 33.0,
+    "avg_tokens_per_s": 7.3,
+    "errors": 0
+  },
+  "runs": [
+    {
+      "slide": "2026-11-11-145245.jpeg",
+      "ttft_s": 12.7,
+      "total_s": 27.6,
+      "chars": 1088,
+      "approx_tokens_per_s": 9.9,
+      "error": ""
+    },
+    {
+      "slide": "2026-11-11-153904.jpeg",
+      "ttft_s": 23.6,
+      "total_s": 24.5,
+      "chars": 380,
+      "approx_tokens_per_s": 3.9,
+      "error": ""
+    },
+    {
+      "slide": "2026-11-11-153913.jpeg",
+      "ttft_s": 22.7,
+      "total_s": 47.0,
+      "chars": 1527,
+      "approx_tokens_per_s": 8.1,
+      "error": ""
+    }
+  ]
+}

@@ -87,6 +87,19 @@ def cache_put(key, answer):
             con.close()
 
 
+def purge():
+    """Delete the answer ledger and cache (student-derived AI data)."""
+    with _lock:
+        con = _conn()
+        try:
+            con.execute("DELETE FROM answers")
+            con.execute("DELETE FROM cache")
+            con.commit()
+            return True
+        finally:
+            con.close()
+
+
 def stats():
     with _lock:
         con = _conn()

@@ -21,14 +21,22 @@ still HTTPS, which is fine: an HTTP page may call an HTTPS API.
 Note: `*.ts.net` is HSTS-preloaded, so browsers refuse `http://host:80`. Use
 port **8080** for the OpenFlexure page.
 
-## How the pieces fit
+## How the pieces fit (Phase 1: two containers)
 
 ```
 Browser (anywhere)
   ├── http://askai-jetson.taile64b8a.ts.net:8080/index.html  → microscope UI + /api/v3
-  └── https://askai-jetson.taile64b8a.ts.net/  → backend API (/ask, /count, /health)
-        └── /wake/start → wake agent (port 8001) starts the container
+  └── https://askai-jetson.taile64b8a.ts.net/  → api container (port 8000 on host)
+        ├── /ask, /count, /health
+        └── /wake/start → host wake agent (port 8001) runs `docker compose up -d api`
+
+Docker network (private):
+  api  ──http://model:11434──►  model (Ollama, GPU, ./data/ollama/models)
 ```
+
+Both containers use `runtime: nvidia` and `restart: unless-stopped`.
+The model's port is **not** published to the host or internet — only the
+`api` container can reach it.
 
 The standalone Ask AI page is disabled (`ASKAI_SERVE_UI=0`): opening `/` returns 404.
 OpenFlexure's embedded **Ask AI / QR Share / Report** tabs are the interface.
@@ -53,7 +61,8 @@ OpenFlexure's embedded **Ask AI / QR Share / Report** tabs are the interface.
 ```bash
 curl https://askai-jetson.taile64b8a.ts.net/health          # backend health
 curl https://askai-jetson.taile64b8a.ts.net/wake/status     # wake agent
-docker logs -f askai                                       # backend logs
+docker compose logs -f api                                 # backend logs
+docker compose logs -f model                               # model server logs
 systemctl status askai-wake                                # wake agent
 systemctl list-timers askai-update.timer                    # next update
 ./install-embedded.sh                                      # re-install UI asset

@@ -7,6 +7,9 @@ __pycache__/
 # Secrets: real values live here, but must never be committed
 .env
 
+# Local data and model weights (never commit; ship separately)
+data/
+
 # Logs and runtime junk
 *.log
 nohup.out

@@ -80,11 +80,15 @@ async def ask(crop: UploadFile = File(...), full: Optional[UploadFile] = File(No
     info = json.loads(count_info) if count_info else None
     prompt = ai.build_prompt(question, magnification, sample, info, len(imgs))
     t0 = time.time()
-    with ai_lock:
-        try:
-            answer = ai.full_answer(prompt, imgs)
-        except Exception as e:
-            raise HTTPException(502, f"AI error: {e}")
+    # full_answer blocks for 10-90s. Run it in a thread so one /ask cannot
+    # freeze the event loop and make every other endpoint appear offline.
+    acquired = await asyncio.to_thread(ai_lock.acquire)
+    try:
+        answer = await asyncio.to_thread(ai.full_answer, prompt, imgs)
+    except Exception as e:
+        raise HTTPException(502, f"AI error: {e}")
+    finally:
+        ai_lock.release()
     return {"answer": answer, "warnings": warns, "seconds": round(time.time() - t0, 1)}
 
 @app.post("/ask_stream")

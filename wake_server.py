@@ -52,7 +52,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 subprocess.run(
-                    ["docker", "compose", "up", "-d", "askai"],
+                    ["docker", "compose", "up", "-d", "api"],
                     cwd=ROOT, check=True, timeout=180,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )

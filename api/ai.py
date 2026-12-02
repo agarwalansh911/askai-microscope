@@ -1,8 +1,10 @@
 import base64, json, re, requests
 
 import os
-OLLAMA = os.environ.get("ASKAI_OLLAMA_URL", "http://localhost:11434")
-MODEL = os.environ.get("ASKAI_MODEL", "qwen2.5vl:7b")   
+# New Compose passes OLLAMA_URL / MODEL_NAME; keep the old ASKAI_* names as
+# fallbacks so the service still works with the previous configuration.
+OLLAMA = os.environ.get("OLLAMA_URL", os.environ.get("ASKAI_OLLAMA_URL", "http://localhost:11434"))
+MODEL = os.environ.get("MODEL_NAME", os.environ.get("ASKAI_MODEL", "qwen2.5vl:7b"))
 
 THINK_OPEN, THINK_CLOSE = "<unused94>", "<unused95>"
 

@@ -4,6 +4,8 @@ services:
     runtime: nvidia
     restart: unless-stopped
     environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - OLLAMA_KEEP_ALIVE=30m
       - OLLAMA_MAX_LOADED_MODELS=1
       - OLLAMA_FLASH_ATTENTION=1
@@ -16,10 +18,12 @@ services:
     runtime: nvidia
     restart: unless-stopped
     depends_on: [model]
+    env_file: .env
     environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - OLLAMA_URL=http://model:11434
-      - MODEL_NAME=dcarrascosa/medgemma-1.5-4b-it:Q8_0
-      - ASKAI_TOKEN=${ASKAI_TOKEN}
+      - MODEL_NAME=qwen2.5vl:7b
     volumes:
       - ./data/db:/data
       - ./data/models:/models

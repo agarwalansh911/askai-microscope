@@ -8,3 +8,7 @@ scikit-image
 scipy
 reportlab
 pydantic
+jinja2
+weasyprint
+transformers
+accelerate

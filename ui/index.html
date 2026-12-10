@@ -10,7 +10,7 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">◎</span>
+      <span class="brand-mark" data-icon="target" aria-hidden="true"></span>
       <div>
         <h1>ASK AI <span>// MICROSCOPE LAB</span></h1>
         <p class="tagline">OpenFlexure Connect · Jetson vision model</p>
@@ -19,8 +19,8 @@
     <div class="top-actions">
       <span id="serverStatus" class="pill pill-offline" title="AI backend status">AI: checking…</span>
       <span id="microStatus" class="pill pill-offline" title="Microscope status">MICROSCOPE: checking…</span>
-      <button id="btnSettings" class="btn btn-ghost" type="button">⚙ Settings</button>
-      <button id="btnReport" class="btn btn-accent" type="button">⬇ GENERATE PDF REPORT</button>
+      <button id="btnSettings" class="btn btn-ghost" data-icon="settings" type="button">Settings</button>
+      <button id="btnReport" class="btn btn-accent" data-icon="download" type="button">GENERATE PDF REPORT</button>
     </div>
   </header>
 
@@ -30,8 +30,8 @@
       <div class="panel-head">
         <h2>SPECIMEN VIEW</h2>
         <div class="head-actions">
-          <button id="btnCapture" class="btn btn-small" type="button">⟳ Capture frame</button>
-          <button id="btnLive" class="btn btn-small btn-ghost" type="button">◉ Live preview</button>
+          <button id="btnCapture" class="btn btn-small" data-icon="capture" type="button">Capture frame</button>
+          <button id="btnLive" class="btn btn-small btn-ghost" data-icon="live" type="button">Live preview</button>
         </div>
       </div>
 
@@ -70,17 +70,17 @@
           <button class="chip" type="button" data-q="What stain is used and what does it colour?">What stain is used?</button>
           <button class="chip" type="button" data-q="Is this plant or animal tissue? How can you tell?">Plant or animal tissue?</button>
           <button class="chip" type="button" data-q="Describe the shapes and arrangement you can see.">Describe what you see</button>
-          <button class="chip chip-detail" type="button" data-q="detailed">✦ Full detailed analysis</button>
+          <button class="chip chip-detail" type="button" data-q="detailed">Full detailed analysis</button>
         </div>
         <div class="ask-row">
-          <button id="btnAsk" class="btn btn-primary" type="button">ASK AI</button>
-          <button id="btnClickMode" class="btn btn-toggle" type="button">◎ CLICK TO IDENTIFY</button>
+          <button id="btnAsk" class="btn btn-primary" data-icon="ask" type="button">ASK AI</button>
+          <button id="btnClickMode" class="btn btn-toggle" data-icon="target" type="button" aria-pressed="false">CLICK TO IDENTIFY</button>
           <span id="busyHint" class="busy-hint" hidden></span>
         </div>
       </div>
 
       <details class="count-panel">
-        <summary>⚙ Cell counting options <span id="countSummary"></span></summary>
+        <summary>Cell counting options <span id="countSummary"></span></summary>
         <div class="count-grid">
           <label class="check"><input id="countEnabled" type="checkbox"> Count cells before asking</label>
           <label>Method
@@ -105,13 +105,12 @@
     <section class="panel chat-panel">
       <div class="panel-head">
         <h2>AI ANSWERS</h2>
-        <button id="btnClearChat" class="btn btn-small btn-ghost" type="button">Clear chat</button>
+        <button id="btnClearChat" class="btn btn-small btn-ghost" data-icon="clear" type="button">Clear chat</button>
       </div>
       <div id="chat" class="chat" aria-live="polite">
         <div class="chat-empty" id="chatEmpty">
           <p>Welcome to the microscope lab.</p>
           <p>Draw a region on the specimen frame (or use CLICK TO IDENTIFY), then press <strong>ASK AI</strong>.</p>
-          <p class="small-note">Answers come from the Jetson vision model. There is no demo answer mode.</p>
         </div>
       </div>
       <div id="thinking" class="thinking" hidden>
@@ -126,11 +125,11 @@
   </main>
 
   <!-- Settings modal -->
-  <div id="settingsModal" class="modal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-      <div class="modal-head"><h3 id="settingsTitle">Settings</h3><button class="icon-btn" data-close="settingsModal" type="button">✕</button></div>
+  <dialog id="settingsModal" class="modal" aria-labelledby="settingsTitle">
+    <div class="modal-card">
+      <div class="modal-head"><h3 id="settingsTitle">Settings</h3><button class="icon-btn" data-close="settingsModal" data-icon="close" aria-label="Close settings" type="button"></button></div>
       <label>AI server URL
-        <input id="setServerUrl" type="url" spellcheck="false" placeholder="http://192.168.0.119:8000">
+        <input id="setServerUrl" type="url" autofocus spellcheck="false" placeholder="http://192.168.0.119:8000">
         <span class="small-note">The address of the Jetson backend. When this page is served by the backend it is filled in automatically.</span>
       </label>
       <label>Token
@@ -149,13 +148,13 @@
         <button id="btnSaveSettings" class="btn btn-primary" type="button">Save settings</button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- Report modal -->
-  <div id="reportModal" class="modal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
-      <div class="modal-head"><h3 id="reportTitle">Generate PDF report</h3><button class="icon-btn" data-close="reportModal" type="button">✕</button></div>
-      <label>Student name<input id="studentName" type="text" required placeholder="Full name"></label>
+  <dialog id="reportModal" class="modal" aria-labelledby="reportTitle">
+    <div class="modal-card">
+      <div class="modal-head"><h3 id="reportTitle">Generate PDF report</h3><button class="icon-btn" data-close="reportModal" data-icon="close" aria-label="Close report" type="button"></button></div>
+      <label>Student name<input id="studentName" type="text" required autofocus placeholder="Full name"></label>
       <label>Class / grade<input id="classGrade" type="text" required placeholder="e.g. Class 11"></label>
       <label>Roll number<input id="rollNumber" type="text" required placeholder="e.g. 24"></label>
       <label>Report title<input id="reportTitleInput" type="text" value="Microscope Observation Report"></label>
@@ -163,9 +162,9 @@
       <p class="small-note">Student details are sent only to <code>/report</code>, never to the AI endpoint.</p>
       <div class="modal-actions">
         <button class="btn btn-ghost" data-close="reportModal" type="button">Cancel</button>
-        <button id="btnDownloadReport" class="btn btn-accent" type="button">Download PDF</button>
+        <button id="btnDownloadReport" class="btn btn-accent" data-icon="download" type="button">Download PDF</button>
       </div>
     </div>
-  </div>
+  </dialog>
 </body>
 </html>

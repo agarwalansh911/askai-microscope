@@ -78,9 +78,15 @@ Stop with `kill $(pgrep -f '^/home/nvidia/askai/venv/bin/python -m uvicorn')`.
 ## Embedded in OpenFlexure Connect (192.168.0.23:5000)
 
 The microscope page already injects `/assets/ask-ai-ui.js`. That file is now the
-pixel-art tab build from `ui/embedded/ask-ai-ui.js`. **Ask AI** and **QR Share**
-are rail buttons that switch a normal `.ofm-tab` panel in `#container-left`
-(no overlay), and the UI calls the Jetson backend at
+themed tab build from `ui/embedded/ask-ai-ui.js`. Most tabs use a neon-pixel
+skin with a hand-drawn sprite banner, scrolling ticker, ★/◈ buttons, click
+sparks and a PIXEL PAL that talks back. Three tabs are style trials so you can
+compare looks: **Ask AI** = Retro Fusion (sunburst logo, warm stripes),
+**QR Share** = Bauhaus (primary-colour geometry), **Control** = Neubrutalism
+(thick black borders, hard shadows). Their buttons visibly press in on click.
+**Ask AI**, **QR Share** and **Report** are extra rail buttons that switch a
+normal `.ofm-tab` panel in `#container-left` (no overlay), and the UI calls the
+Jetson backend at
 `http://askai-jetson.local:8000` (mDNS, so it survives DHCP IP changes). The
 original asset is backed up on the microscope as `ask-ai-ui.js.before-glass`
 in the static assets directory; an earlier glassmorphism experiment is in
@@ -96,7 +102,7 @@ ssh anshagarwal@192.168.0.23 \
 ```
 
 No microscope service restart is needed (the asset is read per request). The
-served `index.html` loads the asset as `/assets/ask-ai-ui.js?v=pixel-tabs-4`;
+served `index.html` loads the asset as `/assets/ask-ai-ui.js?v=pixel-tabs-6`;
 bump the `v=` value after each edit so browsers do not reuse a cached copy. If a
 client cannot resolve `.local`, type the Jetson's current IP in the panel's
 SERVER SETTINGS.
@@ -111,7 +117,7 @@ SERVER SETTINGS.
 - Added `/export/lab_report/pdf` and `/export/lab_report/docx` for the Report
   tab; `python-docx` installed in `venv` for Word export.
 - Cache-bust the embedded asset in the microscope's `index.html`
-  (`ask-ai-ui.js?v=pixel-tabs-5`) so browsers do not reuse the old UI.
+  (`ask-ai-ui.js?v=pixel-tabs-6`) so browsers do not reuse the old UI.
 - `ai.py`, `counting.py`: unchanged.
 
 ## Quick verification

@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-import ai, counting, config, store
+import ai, counting, config, diagram_engine, report_engine, store
 
 store.init_db()
 
@@ -20,6 +20,10 @@ frame_lock = threading.Lock()   # OpenFlexure only handles one capture action at
 # Phase 2 limits: one answer at a time, a short waiting line, bounded uploads.
 MAX_UPLOAD_BYTES = int(os.environ.get("ASKAI_MAX_UPLOAD_MB", "8")) * 1024 * 1024
 MAX_IMAGE_SIDE = int(os.environ.get("ASKAI_MAX_IMAGE_SIDE", "8000"))
+# Keep native microscope resolution for the vision encoder. Ollama has no
+# max_pixels API flag: it turns larger images into more vision tokens, so
+# downscaling to 1400 px was blurring the tiny phloem cells and the curved band.
+AI_IMAGE_SIDE = int(os.environ.get("ASKAI_AI_IMAGE_SIDE", "2048"))
 MAX_QUEUED = int(os.environ.get("ASKAI_MAX_QUEUE", "3"))
 queue_lock = threading.Lock()
 queued = 0
@@ -107,7 +111,7 @@ async def read_inputs(crop, full):
     # makes the model write two separate analyses instead of one.
     raw = await limited_read(full if full is not None else crop)
     warns = warnings_for(raw)
-    return [prep(raw, 1400)], warns, raw
+    return [prep(raw, AI_IMAGE_SIDE)], warns, raw
 
 
 def cache_key(raw, question, magnification, sample):
@@ -258,6 +262,178 @@ async def ask_stream(request: Request, crop: UploadFile = File(...), full: Optio
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
+
+@app.post("/api/chat")
+async def api_chat(
+    image: Optional[UploadFile] = File(None),
+    crop: Optional[UploadFile] = File(None),
+    full: Optional[UploadFile] = File(None),
+    message: str = Form(""),
+    question: str = Form(""),
+    magnification: str = Form(""),
+    sample: str = Form(""),
+    x_token: str = Header(""),
+):
+    """Unified chat endpoint supporting slide Q&A and template-guided structured lab reports."""
+    check(x_token)
+    user_msg = (message or question or "").strip()
+    upload = full or image or crop
+    imgs, warns, raw = ([], [], None)
+    if upload is not None:
+        raw = await limited_read(upload)
+        warns = warnings_for(raw)
+        imgs = [prep(raw, AI_IMAGE_SIDE)]
+
+    if not user_msg and raw is None:
+        raise HTTPException(400, "Provide a message or a slide image.")
+
+    v = answer_versions()
+    intent = report_engine.detect_report_intent(user_msg)
+
+    if intent["is_report"]:
+        if raw is None:
+            return {
+                "reply": "Please capture or upload a microscope slide image first so I can generate the lab report.",
+                "show_report_button": False,
+                "template_used": None,
+                "report_data": None,
+                "warnings": [],
+                "versions": v,
+            }
+
+        template, match_info = report_engine.find_matching_template(
+            user_msg, intent.get("class_grade")
+        )
+        tpl_id = template.get("template_id") if template else None
+        tpl_prompt = report_engine.template_summary_for_prompt(template)
+        key = cache_key(
+            raw,
+            f"REPORT_V1|{tpl_id}|{ai.REPORT_MODEL}|{user_msg}",
+            magnification,
+            sample,
+        )
+
+        cached = store.cache_get(key)
+        if cached:
+            try:
+                parsed = report_engine.StructuredReportReply.model_validate_json(cached)
+                store.record(
+                    v["app"], v["api"], ai.REPORT_MODEL, v["model_hash"], "report_v1",
+                    tpl_id or v["reference_card"], user_msg, 0, warns, cached=1,
+                )
+                return {
+                    "reply": parsed.chat_reply,
+                    "show_report_button": True,
+                    "template_used": tpl_id,
+                    "match_info": match_info,
+                    "report_data": parsed.report_data.model_dump(),
+                    "warnings": warns,
+                    "seconds": 0,
+                    "cached": True,
+                    "versions": v,
+                }
+            except Exception:
+                cached = None
+
+        t0 = time.time()
+        ok, depth = await acquire_ai_slot()
+        if not ok:
+            raise HTTPException(503, f"AI busy - {depth} requests already waiting. Try again shortly.")
+        try:
+            raw_json = await asyncio.to_thread(
+                ai.generate_structured_report,
+                user_msg,
+                imgs,
+                tpl_prompt,
+                report_engine.StructuredReportReply.model_json_schema(),
+                magnification,
+                sample,
+            )
+        except Exception as e:
+            raise HTTPException(502, f"AI error: {e}")
+        finally:
+            ai_lock.release()
+
+        try:
+            parsed = report_engine.StructuredReportReply.model_validate_json(raw_json)
+        except Exception as e:
+            raise HTTPException(502, f"AI returned invalid report JSON: {e}")
+
+        elapsed = round(time.time() - t0, 1)
+        store.cache_put(key, parsed.model_dump_json())
+        store.record(
+            v["app"], v["api"], ai.REPORT_MODEL, v["model_hash"], "report_v1",
+            tpl_id or v["reference_card"], user_msg, elapsed, warns,
+        )
+        return {
+            "reply": parsed.chat_reply,
+            "show_report_button": True,
+            "template_used": tpl_id,
+            "match_info": match_info,
+            "report_data": parsed.report_data.model_dump(),
+            "warnings": warns,
+            "seconds": elapsed,
+            "cached": False,
+            "versions": v,
+        }
+
+    # Standard non-report chat
+    if raw is None:
+        return {
+            "reply": "Point the microscope at a slide or upload a slide image, then ask your question.",
+            "show_report_button": False,
+            "template_used": None,
+            "report_data": None,
+            "warnings": [],
+            "versions": v,
+        }
+
+    key = cache_key(raw, user_msg, magnification, sample)
+    cached = store.cache_get(key)
+    if cached:
+        store.record(
+            v["app"], v["api"], v["model"], v["model_hash"], v["prompt"],
+            v["reference_card"], user_msg, 0, warns, cached=1,
+        )
+        return {
+            "reply": cached,
+            "show_report_button": False,
+            "template_used": None,
+            "report_data": None,
+            "warnings": warns,
+            "seconds": 0,
+            "cached": True,
+            "versions": v,
+        }
+
+    prompt = ai.build_prompt(user_msg, magnification, sample, None, len(imgs))
+    t0 = time.time()
+    ok, depth = await acquire_ai_slot()
+    if not ok:
+        raise HTTPException(503, f"AI busy - {depth} requests already waiting. Try again shortly.")
+    try:
+        answer = await asyncio.to_thread(ai.full_answer, prompt, imgs)
+    except Exception as e:
+        raise HTTPException(502, f"AI error: {e}")
+    finally:
+        ai_lock.release()
+    elapsed = round(time.time() - t0, 1)
+    store.cache_put(key, answer)
+    store.record(
+        v["app"], v["api"], v["model"], v["model_hash"], v["prompt"],
+        v["reference_card"], user_msg, elapsed, warns,
+    )
+    return {
+        "reply": answer,
+        "show_report_button": False,
+        "template_used": None,
+        "report_data": None,
+        "warnings": warns,
+        "seconds": elapsed,
+        "cached": False,
+        "versions": v,
+    }
+
 @app.post("/count")
 def count(crop: UploadFile = File(...), method: str = Form("cellpose"),
           min_area: int = Form(80), exclude_edges: bool = Form(True),
@@ -270,6 +446,21 @@ def count(crop: UploadFile = File(...), method: str = Form("cellpose"),
     if img is None:
         raise HTTPException(400, "could not read image")
     return counting.count_cells(img, method, min_area, exclude_edges, um_per_px or None)
+
+
+@app.post("/api/generate-diagram")
+async def generate_diagram(image: UploadFile = File(...), x_token: str = Header("")):
+    """Generate pixel-aligned Pencil Sketch and Textbook Color diagrams using SAM 2.1."""
+    check(x_token)
+    raw = await image.read()
+    if not raw:
+        raise HTTPException(400, "Empty image uploaded")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"image too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)")
+    try:
+        return await asyncio.to_thread(diagram_engine.generate_diagrams_from_bytes, raw)
+    except Exception as exc:
+        raise HTTPException(500, f"Diagram generation failed: {exc}")
 
 class Item(BaseModel):
     question: str
@@ -325,12 +516,43 @@ class LabReport(BaseModel):
     student_name: str = ""
     class_grade: str = ""
     roll_number: str = ""
+    specimen: str = ""
     aim: str = ""
     observation: str = ""
+    diagnostic_features: List[str] = []
     diagram: str = ""
     conclusion: str = ""
+    precautions: List[str] = []
+    viva_qa: List[dict] = []
+    verification_note: str = "AI-assisted draft - verify with your teacher."
     image_b64: Optional[str] = None
+    diagram_data_url: str = ""
     answers: List[dict] = []
+
+
+def _lab_report_sections(r: LabReport):
+    """Build ordered (heading, text) sections for PDF and DOCX exports."""
+    sections = []
+    if r.specimen:
+        sections.append(("Specimen", r.specimen))
+    sections.append(("Aim", r.aim))
+    sections.append(("Observation", r.observation))
+    if r.diagnostic_features:
+        sections.append(("Diagnostic features", "\n".join(f"- {f}" for f in r.diagnostic_features)))
+    sections.append(("Labelled diagram", r.diagram))
+    sections.append(("Conclusion", r.conclusion))
+    if r.precautions:
+        sections.append(("Precautions", "\n".join(f"- {p}" for p in r.precautions)))
+    if r.viva_qa:
+        viva_lines = []
+        for i, qa in enumerate(r.viva_qa, 1):
+            q = str((qa or {}).get("question", "")).strip()
+            a = str((qa or {}).get("answer", "")).strip()
+            if q or a:
+                viva_lines.append(f"Q{i}. {q}\nAns: {a}")
+        if viva_lines:
+            sections.append(("Viva Voce (Q&A)", "\n\n".join(viva_lines)))
+    return sections
 
 
 def _report_image(b64):
@@ -362,8 +584,7 @@ def export_lab_pdf(r: LabReport, x_token: str = Header("")):
          Table([[f"Name: {r.student_name}", f"Class: {r.class_grade}"],
                 [f"Roll no: {r.roll_number}", f"Date: {datetime.date.today()}"]]),
          Spacer(1, 12)]
-    for heading, text in (("Aim", r.aim), ("Observation", r.observation),
-                          ("Labelled diagram", r.diagram), ("Conclusion", r.conclusion)):
+    for heading, text in _lab_report_sections(r):
         S.append(Paragraph(heading, st["Heading2"]))
         for line in str(text or "").split("\n"):
             S.append(Paragraph(escape(line) or "&nbsp;", st["Normal"]))
@@ -378,6 +599,66 @@ def export_lab_pdf(r: LabReport, x_token: str = Header("")):
                     headers={"Content-Disposition": "attachment; filename=lab-report.pdf"})
 
 
+@app.post("/api/export-pdf")
+def export_pdf_weasyprint(r: LabReport, x_token: str = Header("")):
+    """Render edited lab report JSON + slide image into pdf_template.html via WeasyPrint."""
+    check(x_token)
+    from pathlib import Path
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+    from weasyprint import HTML
+
+    tpl_path = Path(__file__).resolve().parent / "pdf_template.html"
+    if not tpl_path.is_file():
+        raise HTTPException(500, "pdf_template.html not found")
+
+    env = Environment(
+        loader=FileSystemLoader(str(tpl_path.parent)),
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+    template = env.get_template(tpl_path.name)
+
+    raw = _report_image(r.image_b64)
+    image_data_uri = (
+        "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+        if raw else ""
+    )
+    diag_raw = _report_image(r.diagram_data_url)
+    diagram_data_uri = (
+        "data:image/png;base64," + base64.b64encode(diag_raw).decode()
+        if diag_raw else ""
+    )
+    clean_viva = [
+        {"question": str(qa.get("question", "")).strip(), "answer": str(qa.get("answer", "")).strip()}
+        for qa in (r.viva_qa or [])
+        if isinstance(qa, dict) and (str(qa.get("question", "")).strip() or str(qa.get("answer", "")).strip())
+    ]
+
+    html_str = template.render(
+        title=r.title or "Microscope Observation Report",
+        student_name=r.student_name,
+        class_grade=r.class_grade,
+        roll_number=r.roll_number,
+        date=str(datetime.date.today()),
+        specimen=r.specimen,
+        aim=r.aim,
+        observation=r.observation,
+        diagnostic_features=[f for f in (r.diagnostic_features or []) if str(f).strip()],
+        diagram=r.diagram,
+        conclusion=r.conclusion,
+        precautions=[p for p in (r.precautions or []) if str(p).strip()],
+        viva_qa=clean_viva,
+        image_data_uri=image_data_uri,
+        diagram_data_url=diagram_data_uri,
+        verification_note=r.verification_note or "AI-assisted draft - verify with your teacher.",
+    )
+    pdf_bytes = HTML(string=html_str).write_pdf()
+    return Response(
+        pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=lab-report.pdf"},
+    )
+
+
 @app.post("/export/lab_report/docx")
 def export_lab_docx(r: LabReport, x_token: str = Header("")):
     check(x_token)
@@ -387,14 +668,17 @@ def export_lab_docx(r: LabReport, x_token: str = Header("")):
     d = Document()
     d.add_heading(r.title, 0)
     d.add_paragraph(f"Name: {r.student_name}    Class: {r.class_grade}    Roll no: {r.roll_number}    Date: {datetime.date.today()}")
-    for heading, text in (("Aim", r.aim), ("Observation", r.observation),
-                          ("Labelled diagram", r.diagram), ("Conclusion", r.conclusion)):
+    for heading, text in _lab_report_sections(r):
         d.add_heading(heading, level=1)
         for line in str(text or "").splitlines():
             d.add_paragraph(line)
     raw = _report_image(r.image_b64)
     if raw:
         d.add_picture(io.BytesIO(raw), width=Inches(4.5))
+    diag_raw = _report_image(r.diagram_data_url)
+    if diag_raw:
+        d.add_heading("Clean Textbook Diagram", level=1)
+        d.add_picture(io.BytesIO(diag_raw), width=Inches(4.5))
     d.add_paragraph("AI-assisted draft - edited by the student. Verify with your teacher.")
     buf = io.BytesIO()
     d.save(buf)

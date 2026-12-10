@@ -245,8 +245,8 @@ function drawSelection() {
   const { scale, offX, offY } = viewGeom();
   const r = els.stage.getBoundingClientRect();
   els.selBox.hidden = false;
-  els.selBox.style.left = offX + s.x * scale - r.left + "px";
-  els.selBox.style.top = offY + s.y * scale - r.top + "px";
+  els.selBox.style.left = offX + s.x * scale - r.left - els.stage.clientLeft + "px";
+  els.selBox.style.top = offY + s.y * scale - r.top - els.stage.clientTop + "px";
   els.selBox.style.width = s.w * scale + "px";
   els.selBox.style.height = s.h * scale + "px";
   els.selInfo.textContent = `Selection: ${Math.round(s.w)}×${Math.round(s.h)} px at (${Math.round(s.x)}, ${Math.round(s.y)})` +
@@ -513,6 +513,9 @@ async function ask(questionInput) {
 // Buttons, modals, report
 // ---------------------------------------------------------------------------
 els.btnAsk.addEventListener("click", () => ask(els.questionInput.value));
+els.questionInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) els.btnAsk.click();
+});
 els.chips.addEventListener("click", (e) => {
   const chip = e.target.closest("button.chip");
   if (!chip || state.busy) return;
@@ -521,7 +524,7 @@ els.chips.addEventListener("click", (e) => {
 });
 els.btnClickMode.addEventListener("click", () => {
   state.clickMode = !state.clickMode;
-  els.btnClickMode.classList.toggle("active", state.clickMode);
+  els.btnClickMode.setAttribute("aria-pressed", String(state.clickMode));
   els.stage.classList.toggle("click-mode", state.clickMode);
 });
 els.btnCapture.addEventListener("click", () => refreshFrame(true));
@@ -537,8 +540,8 @@ els.btnClearChat.addEventListener("click", () => {
 [els.countEnabled, els.countMethod, els.minArea, els.excludeEdges, els.umPerPx]
   .forEach((n) => n.addEventListener("change", updateCountSummary));
 
-function openModal(id) { $(id).hidden = false; }
-function closeModal(id) { $(id).hidden = true; }
+function openModal(id) { $(id).showModal(); }
+function closeModal(id) { $(id).close(); }
 document.querySelectorAll("[data-close]").forEach((b) =>
   b.addEventListener("click", () => closeModal(b.dataset.close))
 );

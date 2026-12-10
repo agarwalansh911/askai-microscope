@@ -1,0 +1,30 @@
+{
+  "template_id": "class_11_dicot_stem",
+  "class_grade": "11",
+  "class_aliases": ["class 11", "11th", "xi", "class xi", "grade 11"],
+  "species": "dicot stem",
+  "species_aliases": [
+    "dicot stem",
+    "dicotyledonous stem",
+    "t.s. of dicot stem",
+    "ts of dicot stem",
+    "sunflower stem",
+    "helianthus stem"
+  ],
+  "title": "Study of Transverse Section (T.S.) of Dicot Stem",
+  "aim_template": "To observe and study the anatomical organization of a transverse section (T.S.) of a dicotyledonous stem under the microscope.",
+  "expected_structures": [
+    "Epidermis: outermost single layer covered with cuticle and multicellular trichomes",
+    "Hypodermis: collenchymatous layers beneath the epidermis",
+    "General cortex and starch sheath (endodermis)",
+    "Pericycle: semi-lunar patches of sclerenchyma above vascular bundles",
+    "Vascular bundles: arranged in a ring; conjoint, collateral, and open (cambium strip present)",
+    "Endarch xylem: protoxylem towards center, metaxylem towards periphery",
+    "Medullary rays and large central parenchymatous pith"
+  ],
+  "precautions_template": [
+    "Check that vascular bundles form a distinct ring and show a cambium strip between xylem and phloem.",
+    "Confirm the specimen with your teacher before finalizing."
+  ],
+  "guidance": "Evaluate the slide strictly from visible regions: ring arrangement of conjoint open vascular bundles, endarch xylem, and central pith. Do not claim unseen features are present."
+}

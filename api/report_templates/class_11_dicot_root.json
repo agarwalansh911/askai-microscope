@@ -1,0 +1,34 @@
+{
+  "template_id": "class_11_dicot_root",
+  "class_grade": "11",
+  "class_aliases": ["class 11", "11th", "xi", "class xi", "grade 11"],
+  "species": "dicot root",
+  "species_aliases": [
+    "dicot root",
+    "dicotyledonous root",
+    "t.s. of dicot root",
+    "ts of dicot root",
+    "sunflower root",
+    "gram root",
+    "bean root",
+    "pea root"
+  ],
+  "title": "Study of Transverse Section (T.S.) of Dicot Root",
+  "aim_template": "To observe and study the anatomical features of a transverse section (T.S.) of a dicotyledonous root under the microscope.",
+  "expected_structures": [
+    "Epiblema (rhizodermis): outermost single layer of thin-walled cells, may bear unicellular root hairs",
+    "Cortex: multi-layered parenchymatous zone with prominent intercellular spaces",
+    "Endodermis: single innermost layer of cortex made of barrel-shaped cells with Casparian strips",
+    "Pericycle: single-layered thin-walled parenchymatous layer just beneath the endodermis",
+    "Vascular bundles: radial arrangement with 2 to 4 (diarch to tetrarch) alternating xylem and phloem patches",
+    "Xylem: exarch condition with smaller protoxylem towards the periphery and larger metaxylem towards the center",
+    "Conjunctive tissue: parenchymatous cells lying between xylem and phloem bundles",
+    "Pith: very small, reduced, or absent in the center"
+  ],
+  "precautions_template": [
+    "Verify focus and illumination before identifying fine phloem and endodermal layers.",
+    "Check whether protoxylem faces the periphery (exarch) and count xylem poles (typically 2-4 in dicot root).",
+    "Confirm stain contrast (e.g., safranin staining lignified xylem walls red/pink) with your teacher."
+  ],
+  "guidance": "Compare the provided slide image strictly against these anatomical layers. Describe only structures and colours actually visible in the image; if the field of view shows only part of the stele or cortex, state that clearly."
+}

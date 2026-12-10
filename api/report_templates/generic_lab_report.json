@@ -1,0 +1,19 @@
+{
+  "template_id": "generic_lab_report",
+  "class_grade": "",
+  "class_aliases": [],
+  "species": "general microscopy specimen",
+  "species_aliases": [],
+  "title": "Microscope Observation Lab Report",
+  "aim_template": "To examine the given microscope slide specimen and record its visible cellular and histological structures.",
+  "expected_structures": [
+    "Cell boundaries (rigid cell walls vs. flexible plasma membranes)",
+    "Stained internal structures (nuclei, vacuoles, lumen, or fibers)",
+    "Tissue organization and spatial arrangement across visible quadrants"
+  ],
+  "precautions_template": [
+    "Ensure proper focus and illumination when observing fine structures.",
+    "Verify the final identification and labels with your teacher."
+  ],
+  "guidance": "No specific class/species template matched; base the report strictly on what is observable in the microscope slide image."
+}

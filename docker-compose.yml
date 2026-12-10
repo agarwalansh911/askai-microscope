@@ -37,9 +37,12 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - OLLAMA_URL=http://model:11434
-      - MODEL_NAME=qwen2.5vl:7b
+      - MODEL_NAME=qwen3-vl:8b-instruct
+      - ASKAI_REPORT_MODEL=${ASKAI_REPORT_MODEL:-qwen3-vl:8b-instruct}
+      - HF_HOME=/models/huggingface
     volumes:
       - ./data/db:/data
       - ./data/models:/models
+      - ./api/report_templates:/app/report_templates
     ports:
       - "8000:8000"

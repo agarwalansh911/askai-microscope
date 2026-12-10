@@ -1,0 +1,28 @@
+{
+  "template_id": "class_12_onion_root_mitosis",
+  "class_grade": "12",
+  "class_aliases": ["class 12", "12th", "xii", "class xii", "grade 12"],
+  "species": "onion root mitosis",
+  "species_aliases": [
+    "onion root tip",
+    "onion root mitosis",
+    "mitosis",
+    "allium cepa",
+    "cell division"
+  ],
+  "title": "Study of Mitosis in Onion Root Tip Cells",
+  "aim_template": "To observe different stages of mitotic cell division in a stained squash preparation of onion root tip.",
+  "expected_structures": [
+    "Rectangular plant cells with distinct cell walls",
+    "Interphase nuclei with chromatin network and nucleolus",
+    "Prophase: condensing chromosomes, disappearing nuclear membrane",
+    "Metaphase: chromosomes aligned at the equatorial plate",
+    "Anaphase: sister chromatids separating towards opposite poles",
+    "Telophase: reforming daughter nuclei and cell plate formation"
+  ],
+  "precautions_template": [
+    "Examine multiple fields of view to confirm mitotic stages.",
+    "Verify stage identification with your teacher."
+  ],
+  "guidance": "Only name mitotic stages that are genuinely visible in the provided slide image."
+}

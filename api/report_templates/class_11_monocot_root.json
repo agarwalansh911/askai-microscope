@@ -1,0 +1,31 @@
+{
+  "template_id": "class_11_monocot_root",
+  "class_grade": "11",
+  "class_aliases": ["class 11", "11th", "xi", "class xi", "grade 11"],
+  "species": "monocot root",
+  "species_aliases": [
+    "monocot root",
+    "monocotyledonous root",
+    "t.s. of monocot root",
+    "ts of monocot root",
+    "maize root",
+    "zea mays root",
+    "onion root ts"
+  ],
+  "title": "Study of Transverse Section (T.S.) of Monocot Root",
+  "aim_template": "To observe and study the anatomical features of a transverse section (T.S.) of a monocotyledonous root under the microscope.",
+  "expected_structures": [
+    "Epiblema: outermost single layer of thin-walled cells with unicellular root hairs",
+    "Cortex: wide parenchymatous zone with intercellular spaces",
+    "Endodermis: barrel-shaped cells with Casparian strips and passage cells",
+    "Pericycle: single-layered ring enclosing the vascular cylinder",
+    "Polyarch vascular bundles: radial arrangement with more than 6 xylem and phloem bundles",
+    "Exarch xylem: protoxylem towards periphery, wide metaxylem towards center",
+    "Pith: large, well-developed parenchymatous pith in the center"
+  ],
+  "precautions_template": [
+    "Count the xylem arches (>6 indicates polyarch monocot root) and check for a large central pith.",
+    "Confirm magnification and specimen identity with your teacher."
+  ],
+  "guidance": "Compare the slide image against monocot root features, paying special attention to polyarch xylem bundles and a large central pith. Report only what is visible."
+}

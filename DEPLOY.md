@@ -39,7 +39,11 @@ The model's port is **not** published to the host or internet — only the
 `api` container can reach it.
 
 The standalone Ask AI page is disabled (`ASKAI_SERVE_UI=0`): opening `/` returns 404.
-OpenFlexure's embedded **Ask AI / QR Share / Report** tabs are the interface.
+OpenFlexure's embedded themed tabs are the interface. Most tabs use the
+neon-pixel look with animated banners and click sparks; three are side-by-side
+style trials — **Ask AI** = Retro Fusion, **QR Share** = Bauhaus, **Control** =
+Neubrutalism — each with its own logo and buttons that visibly press in.
+**Report** and the remaining native tabs keep the pixel style.
 
 ## Starting the AI server
 

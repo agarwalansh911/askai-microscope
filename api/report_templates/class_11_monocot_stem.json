@@ -1,0 +1,29 @@
+{
+  "template_id": "class_11_monocot_stem",
+  "class_grade": "11",
+  "class_aliases": ["class 11", "11th", "xi", "class xi", "grade 11"],
+  "species": "monocot stem",
+  "species_aliases": [
+    "monocot stem",
+    "monocotyledonous stem",
+    "t.s. of monocot stem",
+    "ts of monocot stem",
+    "maize stem",
+    "zea mays stem"
+  ],
+  "title": "Study of Transverse Section (T.S.) of Monocot Stem",
+  "aim_template": "To observe and study the anatomical features of a transverse section (T.S.) of a monocotyledonous stem under the microscope.",
+  "expected_structures": [
+    "Epidermis: single outermost layer with cuticle, lacking trichomes",
+    "Hypodermis: sclerenchymatous cells below epidermis",
+    "Ground tissue: undifferentiated parenchymatous cells extending throughout",
+    "Vascular bundles: numerous, scattered in ground tissue (smaller at periphery, larger towards center)",
+    "Conjoint, collateral, closed vascular bundles surrounded by sclerenchymatous bundle sheath",
+    "Y-shaped xylem with water-containing lysigenous cavity"
+  ],
+  "precautions_template": [
+    "Verify scattered closed vascular bundles with bundle sheaths and absence of pith/cambium.",
+    "Verify the slide identification with your teacher."
+  ],
+  "guidance": "Report only visible scattered vascular bundles, ground tissue, and bundle sheaths from the image."
+}

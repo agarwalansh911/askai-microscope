@@ -1,0 +1,181 @@
+<!--
+index.html
+The main HTML file for the OpenFlexure Microscope web application.
+Vite will use this file as a template to build the final HTML served to users.
+It's at root directory to allow Vite to process it.
+The previous version was located at public/index.html.
+-->
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width,initial-scale=1.0">
+    <link rel="icon" href="/favicon.ico">
+    <title>OpenFlexure Microscope</title>
+    <style>
+      /*
+       * This page is the "the app failed/is too slow to mount at all" fallback.
+       * It is NOT the normal loading screen - once Vue mounts (successfully or
+       * not) it overwrites this element's content, so under normal conditions
+       * this is never seen.
+       *
+       * Keep this page completely invisible for the first four seconds so it
+       * only appears if mounting is genuinely slow or has failed.
+       *
+       * There is no opacity animation here: after four seconds the page
+       * simply becomes visible at full opacity. This avoids a white/faded
+       * version of the page appearing before the fallback message.
+       */
+      .vue-app-placeholder {
+        visibility: hidden;
+        -webkit-animation: vue-app-placeholder-show-loading 0s linear 4s forwards;
+                animation: vue-app-placeholder-show-loading 0s linear 4s forwards;
+
+        min-height: 100vh;
+        -webkit-box-sizing: border-box;
+                box-sizing: border-box;
+        display: -webkit-box;
+        display: -ms-flexbox;
+        display: flex;
+        -webkit-box-orient: vertical;
+        -webkit-box-direction: normal;
+            -ms-flex-direction: column;
+                flex-direction: column;
+        -webkit-box-align: center;
+            -ms-flex-align: center;
+                align-items: center;
+        -webkit-box-pack: center;
+            -ms-flex-pack: center;
+                justify-content: center;
+        padding: 2rem;
+        font-family: "Open Sans", sans-serif;
+        color: #4b5563;
+        text-align: center;
+        overflow-y: auto;
+        scrollbar-gutter: stable;
+      }
+
+      /*
+       * Reveal the fallback page after the four-second delay.
+       */
+      @-webkit-keyframes vue-app-placeholder-show-loading {
+        to {
+          visibility: visible;
+        }
+      }
+      @keyframes vue-app-placeholder-show-loading {
+        to {
+          visibility: visible;
+        }
+      }
+
+      .vue-app-placeholder .main {
+        display: -webkit-box;
+        display: -ms-flexbox;
+        display: flex;
+        -webkit-box-orient: vertical;
+        -webkit-box-direction: normal;
+            -ms-flex-direction: column;
+                flex-direction: column;
+        -webkit-box-align: center;
+            -ms-flex-align: center;
+                align-items: center;
+      }
+
+      .vue-app-placeholder .logo {
+        width: min(28rem, 70vw);
+        height: auto;
+        margin-bottom: 2rem;
+      }
+
+      .vue-app-placeholder .loading {
+        display: -webkit-box;
+        display: -ms-flexbox;
+        display: flex;
+        -webkit-box-align: center;
+            -ms-flex-align: center;
+                align-items: center;
+        gap: 0.6rem;
+        font-size: 1rem;
+        color: #6b7280;
+      }
+
+      .vue-app-placeholder .info {
+        max-width: 38rem;
+        margin-top: 4rem;
+        padding-top: 1.25rem;
+        border-top: 1px solid #e5e7eb;
+        font-size: 1rem;
+        line-height: 1.5;
+        color: #9ca3af;
+      }
+
+      .vue-app-placeholder .info p {
+        margin: 0.35rem 0;
+      }
+
+      /*
+       * Respect users who prefer reduced motion.
+       * The loading page appears immediately rather than being delayed.
+       */
+      @media (prefers-reduced-motion: reduce) {
+        .vue-app-placeholder {
+          -webkit-animation: none;
+                  animation: none;
+          visibility: visible;
+        }
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/index-BhUtYYod.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/rolldown-runtime-hePW80VL.js">
+    <link rel="modulepreload" crossorigin href="/assets/vue-vendor-DkwBoRc1.js">
+    <link rel="modulepreload" crossorigin href="/assets/uikit-BNR53pwd.js">
+    <link rel="modulepreload" crossorigin href="/assets/utils-BVC38cJd.js">
+    <link rel="modulepreload" crossorigin href="/assets/openseadragon-CzP_Un2C.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-B4HAz8f1.css">
+  </head>
+
+  <body>
+    <noscript>
+      <strong>
+        This app requires JavaScript to run. Please enable JavaScript to continue.
+      </strong>
+    </noscript>
+
+    <div id="app">
+      <div class="vue-app-placeholder">
+        <div class="main">
+          <img
+            src="logo_colour_curves.svg"
+            class="logo"
+            alt="OpenFlexure"
+          />
+          <div class="loading">
+            <span>OpenFlexure Webapp has not loaded yet</span>
+          </div>
+        </div>
+
+        <div class="info">
+          <p>
+            If the web interface doesn't load, you may be using an outdated
+            version of OpenFlexure Connect or an old web browser.
+          </p>
+
+          <p>
+            Update OpenFlexure Connect from the main window using
+            <strong>Help &rarr; Check for Updates</strong>,
+            or check for the latest version at
+            https://openflexure.org.
+          </p>
+          <p>
+            For help with your microscope, visit the OpenFlexure Forum at
+            https://openflexure.discourse.group/.
+          </p>
+        </div>
+      </div>
+    </div>
+
+  </body>
+</html>

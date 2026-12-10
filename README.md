@@ -11,7 +11,7 @@ Browser (any device on the LAN)
 FastAPI  server.py  ── /api/microscope/{frame,stream} ──► 192.168.0.23:5000 (OpenFlexure)
         │                 /ask_stream, /count, /report
         ▼
-Ollama (localhost:11434) · medgemma-1.5-4b-it:Q8_0
+Ollama (localhost:11434) · qwen2.5vl:7b (vision)
 ```
 
 ## Run
@@ -57,15 +57,19 @@ Stop with `kill $(pgrep -f '^/home/nvidia/askai/venv/bin/python -m uvicorn')`.
 - The live microscope view is on the right; ask directly from it with the chips
   or by typing a question and pressing **ASK AI >**. There is no region
   selection, magnification, counting, click-to-identify or PDF button.
-  The current camera snapshot is sent as `crop` and a fresh 1640×1232 frame (downscaled to 768 px) as `full`.
+  The current camera snapshot is sent as `crop` and a fresh 1640×1232 frame is
+  sent as `full`; images are kept at native resolution (up to 2048 px) so the
+  vision model retains the fine cellular detail.
 - The **Saved slides** grid below the live view lists the microscope's stored
   images, sized to the available space, with a **SEARCH IMAGES...** box that
   filters by name/path. Click a thumbnail to load that image into the preview
   and ask about it; press the **LIVE** button to return to the camera.
-- Click **QR Share** in the rail for the same gallery in sharing mode: search,
-  select thumbnails, then **MAKE QR** to build a QR/ZIP of the chosen images.
-  The search box and the ALL / MAKE QR buttons share one compact row, and
-  changing the selection removes the previous QR so only one is shown.
+- Click **QR Share** in the rail for the same gallery in sharing mode: search
+  for a slide, tap a thumbnail (it turns pink with a SELECTED tag), then
+  **MAKE QR**. A QR code is generated in the browser for each selected image,
+  so sharing works without any extra server plugin. The search box and the
+  ALL / MAKE QR buttons share one compact row, and changing the selection
+  clears the previous codes.
   It also opens as a native side tab, not an overlay.
 - Click **Report** in the rail for an auto-drafted lab report with **Aim**,
   **Observation**, **Labelled diagram** and **Conclusion**. AUTO-DRAFT uses the
@@ -75,15 +79,43 @@ Stop with `kill $(pgrep -f '^/home/nvidia/askai/venv/bin/python -m uvicorn')`.
 - **SERVER SETTINGS** at the bottom of the Ask AI tab lets you change the
   Jetson URL/token if needed.
 
+### How the AI reads a slide (prompt v3)
+
+The system prompt is a **single-turn 5-step histology protocol**:
+
+1. **Kingdom & Domain Verification** - plant vs. animal/human from rigid walls,
+   vacuoles, lignified bundles versus flexible membranes, nuclei, muscle,
+   epithelia, blood cells, cartilage/bone.
+2. **Objective Quadrant-by-Quadrant Scan** - Top-Left, Top-Right, Bottom-Left,
+   Bottom-Right and Center, each with location, morphology, wall/stain detail.
+3. **Visual Grounding** - 2-5 `[ymin, xmin, ymax, xmax]` boxes on a 0-1000 scale.
+4. **Self-Correction & Spatial Sanity Check** - inside the same turn: reject
+   parenchyma/adipose and xylem/blood-vessel confusions, verify quadrant mapping.
+5. **Final Histological Breakdown** - domain, exact tissue/subtype and likely
+   organ, plus a region-to-location summary, like a botany/pathology report.
+
+Temperature is **0.1** and `num_ctx` **8192** (as recommended for Ollama).
+Images are kept at native resolution (up to `ASKAI_AI_IMAGE_SIDE=2048`) so Qwen
+keeps fine cellular detail; Ollama has no `max_pixels` flag, so extra pixels
+become vision tokens rather than being downscaled away. A detailed answer
+takes roughly 1-2 minutes. `ASKAI_CRITIQUE=1` optionally adds a second pass,
+but Step 4 already handles self-correction. `ASKAI_TEMPERATURE` /
+`ASKAI_AI_IMAGE_SIDE` retune inference; bumping `PROMPT_VERSION` invalidates
+old cached answers.
+
 ## Embedded in OpenFlexure Connect (192.168.0.23:5000)
 
 The microscope page already injects `/assets/ask-ai-ui.js`. That file is now the
-themed tab build from `ui/embedded/ask-ai-ui.js`. Most tabs use a neon-pixel
-skin with a hand-drawn sprite banner, scrolling ticker, ★/◈ buttons, click
-sparks and a PIXEL PAL that talks back. Three tabs are style trials so you can
-compare looks: **Ask AI** = Retro Fusion (sunburst logo, warm stripes),
-**QR Share** = Bauhaus (primary-colour geometry), **Control** = Neubrutalism
-(thick black borders, hard shadows). Their buttons visibly press in on click.
+Neubrutalist tab build from `ui/embedded/ask-ai-ui.js`. Every tab uses 3px black
+outlines, square corners and flat fills. The light base is cool light grey, not
+white. Buttons are ghost-style with no shadow; on hover they invert to black
+with yellow text, and holding one sinks it in before it springs back. Dark mode
+uses charcoal surfaces and mixed accents (yellow, coral, green, lavender,
+orange) — not a wall of blue. Button shadows are removed everywhere except the
+dark Control tab, where they are yellow (pink on hover), and the dark-mode
+Position pane keeps the original pixel-art look. Only one rail tab is
+ever selected, even after switching between native and added tabs. Logos are
+compact outlined icon badges. The live image sits on a dotted black field.
 **Ask AI**, **QR Share** and **Report** are extra rail buttons that switch a
 normal `.ofm-tab` panel in `#container-left` (no overlay), and the UI calls the
 Jetson backend at

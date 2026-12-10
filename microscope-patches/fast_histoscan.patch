@@ -1,0 +1,1690 @@
+diff --git a/src/openflexure_microscope_server/histo_stitch.py b/src/openflexure_microscope_server/histo_stitch.py
+new file mode 100644
+index 0000000..76d2194
+--- /dev/null
++++ b/src/openflexure_microscope_server/histo_stitch.py
+@@ -0,0 +1,519 @@
++"""Incremental landmark registration shared by the live and gallery Histo Scan mosaics."""
++
++import argparse
++from functools import lru_cache
++import json
++import math
++import os
++from pathlib import Path
++import re
++import sys
++from tempfile import TemporaryDirectory
++import threading
++import time
++
++import cv2
++import numpy as np
++from PIL import Image
++from scipy.sparse import coo_matrix, eye, vstack
++from scipy.sparse.csgraph import connected_components
++from scipy.sparse.linalg import lsqr
++from scipy.spatial import cKDTree
++
++
++def read_fields(stream):
++    """Read only committed capture records, leaving an incomplete last line for later."""
++    while True:
++        offset = stream.tell()
++        line = stream.readline()
++        if not line.endswith(b"\n"):
++            stream.seek(offset)
++            return
++        record = json.loads(line)
++        name = record["image_file"]
++        if name is not None:
++            if not re.fullmatch(r"img_-?\d+_-?\d+_-?\d+\.jpeg", name):
++                raise ValueError(f"Unexpected tile filename {name!r}")
++            yield record
++
++
++def tile_geometry(path):
++    with Image.open(path) as image:
++        metadata = json.loads(image.getexif().get_ifd(34665)[37510])
++        csm = metadata["camera_stage_mapping"]
++        # The calibration maps (row, column) at its own resolution to (stage X, Y).
++        scale = np.array(image.size[::-1]) / csm["image_resolution"]
++        stage_to_rc = np.linalg.inv(csm["image_to_stage_displacement_matrix"]) * scale
++        return np.array(image.size), stage_to_rc[:, ::-1]
++
++
++@lru_cache(maxsize=12)
++def features(path):
++    image = cv2.imread(str(path), cv2.IMREAD_REDUCED_GRAYSCALE_2)
++    if image is None:
++        raise OSError(f"Could not read tile {path}")
++    height, width = image.shape
++    ratio = min(1.0, 800 / max(width, height))
++    if ratio < 1:
++        image = cv2.resize(
++            image, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA
++        )
++    detector = cv2.SIFT_create(nfeatures=1200, contrastThreshold=0.015)
++    points, descriptors = detector.detectAndCompute(image, None)
++    scale = 2 * np.array([width, height]) / image.shape[::-1]
++    return np.array([p.pt for p in points]).reshape(-1, 2) * scale, descriptors
++
++
++def landmarks(first, second, predicted, size):
++    """Accept distinctive, spatially distributed matches with a near-rigid transform."""
++    a, ad = features(first)
++    b, bd = features(second)
++    if min(len(a), len(b)) < 12:
++        return None
++    matches = cv2.BFMatcher().knnMatch(ad, bd, k=2)
++    good = [m for m, n in matches if m.distance < 0.72 * n.distance]
++    if len(good) < 12:
++        return None
++    pa = a[[m.queryIdx for m in good]]
++    pb = b[[m.trainIdx for m in good]]
++    matrix, mask = cv2.estimateAffinePartial2D(
++        pb, pa, method=cv2.RANSAC, ransacReprojThreshold=4
++    )
++    if matrix is None or np.linalg.norm(matrix[:, :2] - np.eye(2)) > 0.06:
++        return None
++    keep = mask.ravel().astype(bool)
++    pa, pb = pa[keep], pb[keep]
++    _, distinct = np.unique(np.floor(pa / 16), axis=0, return_index=True)
++    pa, pb = pa[distinct], pb[distinct]
++    if len(pa) < 12 or np.max(np.ptp(pa, axis=0) / size) < 0.16:
++        return None
++    delta = np.median(pa - pb, axis=0)
++    # Weak matches need corroboration by the stage. Strong image evidence can
++    # recover row reversals where the stage has taken up mechanical backlash.
++    if np.any(abs(delta - predicted) > 0.2 * size):
++        if len(pa) < 30 or keep.mean() < 0.65 or np.any(abs(delta - predicted) > size):
++            return None
++    # Limit the weight and memory of highly textured overlaps.
++    sample = np.linspace(0, len(pa) - 1, min(40, len(pa)), dtype=int)
++    return pa[sample], pb[sample]
++
++
++@lru_cache(maxsize=12)
++def overlap_preview(path):
++    return cv2.imread(str(path), cv2.IMREAD_REDUCED_GRAYSCALE_4)
++
++
++def overlap_landmarks(first, second, predicted, size):
++    """Recover a blurry seam when several distinct patches agree on its shift."""
++    a, b = overlap_preview(first), overlap_preview(second)
++    if a is None or b is None or a.shape != b.shape:
++        return None
++    bounds = np.array(a.shape[::-1])
++    ratio = bounds / size
++    shift = predicted * ratio
++    half = max(7, int(min(bounds) * 0.055))
++    radius = max(5, int(min(bounds) * 0.18))
++    low = np.maximum(half, np.ceil(half - shift)).astype(int)
++    high = np.minimum(bounds - half - 1, bounds - half - 1 - shift).astype(int)
++    if np.any(high <= low):
++        return None
++    points, matches = [], []
++    for y in np.unique(np.linspace(low[1], high[1], 4, dtype=int)):
++        for x in np.unique(np.linspace(low[0], high[0], 4, dtype=int)):
++            patch = b[y-half:y+half+1, x-half:x+half+1]
++            if patch.std() < 5:
++                continue
++            expected = np.rint([x, y] + shift).astype(int)
++            x0, y0 = np.maximum(0, expected - radius - half)
++            x1, y1 = np.minimum(bounds, expected + radius + half + 1)
++            search = a[y0:y1, x0:x1]
++            if any(s < p + 4 for s, p in zip(search.shape, patch.shape)):
++                continue
++            scores = cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED)
++            _, peak, _, (px, py) = cv2.minMaxLoc(scores)
++            scores[max(0, py-4):py+5, max(0, px-4):px+5] = -1
++            if peak < 0.72 or peak - scores.max() < 0.06:
++                continue
++            points.append((x, y))
++            matches.append((x0 + px + half, y0 + py + half))
++    if len(points) < 5:
++        return None
++    points, matches = np.array(points), np.array(matches)
++    shifts = matches - points
++    distances = np.linalg.norm(shifts[:, None] - shifts, axis=2)
++    consensus = (distances <= 2).sum(axis=1)
++    keep = distances[consensus.argmax()] <= 2
++    if keep.sum() < max(5, 0.7 * len(points)):
++        return None
++    if np.max(np.ptp(points[keep], axis=0) / bounds) < 0.18:
++        return None
++    return matches[keep] / ratio, points[keep] / ratio
++
++
++class Registration:
++    def __init__(self, folder):
++        self.folder = folder
++        self.names = []
++        self.priors = []
++        self.cells = {}
++        self.edges = []
++        self.size = self.mapping = None
++
++    def add(self, field):
++        name = field["image_file"]
++        cell = field["gx"], field["gy"]
++        if cell in self.cells:
++            raise ValueError(f"Duplicate grid cell {cell} in the capture log")
++        if self.mapping is None:
++            self.size, self.mapping = tile_geometry(self.folder / name)
++        xy = np.array([field["x_step"], field["y_step"]]) @ self.mapping
++        j = len(self.names)
++        if field["is_tissue"]:
++            for dy in (-1, 0, 1):
++                for dx in (-1, 0, 1):
++                    i = self.cells.get((cell[0] + dx, cell[1] + dy))
++                    if i is None or i < 0:
++                        continue
++                    pair = landmarks(
++                        self.folder / self.names[i],
++                        self.folder / name,
++                        xy - self.priors[i],
++                        self.size,
++                    )
++                    if pair is None and abs(dx) + abs(dy) == 1:
++                        pair = overlap_landmarks(
++                            self.folder / self.names[i], self.folder / name,
++                            xy - self.priors[i], self.size,
++                        )
++                    if pair is not None:
++                        self.edges.append((i, j, *pair))
++        self.cells[cell] = j if field["is_tissue"] else -1
++        self.names.append(name)
++        self.priors.append(xy)
++
++    def solve(self):
++        """Fit translations and small rotations/scales together, anchored to the stage."""
++        n = len(self.names)
++        priors = np.array(self.priors)
++        centre = self.size / 2
++        norm = max(self.size)
++        rows, cols, values, rhs = [], [], [], []
++        for i, j, a, b in self.edges:
++            train = np.arange(len(a)) % 5 != 0
++            a, b = a[train], b[train]
++            count = len(a)
++            r = len(rhs) + 2 * np.arange(count)
++            for idx, points, sign in ((i, a, 1), (j, b, -1)):
++                u, v = ((points - centre) / norm).T
++                for dr, dc, value in (
++                    (0, 0, 1),
++                    (1, 1, 1),
++                    (0, 2, u),
++                    (0, 3, -v),
++                    (1, 2, v),
++                    (1, 3, u),
++                ):
++                    rows.extend(r + dr)
++                    cols.extend([4 * idx + dc] * count)
++                    values.extend(np.broadcast_to(sign * value, count))
++            rhs.extend((priors[j] - priors[i] + b - a).ravel())
++        fit = np.zeros((n, 4))
++        if rhs:
++            system = coo_matrix((values, (rows, cols)), shape=(len(rhs), 4 * n)).tocsr()
++            # A light per-field prior fixes the origin of each disconnected island.
++            weights = np.tile([0.01, 0.01, 0.6, 0.6], n)
++            system = vstack((system, eye(4 * n).multiply(weights))).tocsr()
++            fit = lsqr(system, np.r_[rhs, np.zeros(4 * n)], atol=1e-9, btol=1e-9)[
++                0
++            ].reshape(n, 4)
++        adjacency = coo_matrix(
++            (
++                [1] * len(self.edges),
++                ([e[0] for e in self.edges], [e[1] for e in self.edges]),
++            ),
++            shape=(n, n),
++        ).tocsr()
++        groups, labels = connected_components(adjacency, directed=False)
++        placements = []
++        for idx, (dx, dy, a, b) in enumerate(fit):
++            linear = np.eye(2) + np.array([[a, -b], [b, a]]) / norm
++            offset = priors[idx] + [dx, dy] + centre - linear @ centre
++            matrix = np.column_stack((linear, offset))
++            placements.append(
++                dict(
++                    file=self.names[idx],
++                    x=offset[0],
++                    y=offset[1],
++                    component=int(labels[idx]),
++                    source_to_mosaic=matrix.tolist(),
++                )
++            )
++        seams = []
++        residuals = []
++        for i, j, a, b in self.edges:
++            left = np.array(placements[i]["source_to_mosaic"])
++            right = np.array(placements[j]["source_to_mosaic"])
++            a, b = a[::5], b[::5]
++            error = np.linalg.norm(
++                a @ left[:, :2].T + left[:, 2] - b @ right[:, :2].T - right[:, 2],
++                axis=1,
++            )
++            residuals.extend(error)
++            seams.append(
++                dict(
++                    files=[self.names[i], self.names[j]],
++                    landmarks=len(a),
++                    p90_px=round(float(np.percentile(error, 90)), 2),
++                )
++            )
++        validation = dict(
++            after_p90_px=float(np.percentile(residuals, 90)) if residuals else None,
++            overlaps=seams,
++            needs_review=groups > 1 or any(pair["p90_px"] > 3 for pair in seams),
++        )
++        return dict(
++            histo_registration=2,
++            size=self.size.tolist(),
++            components=int(groups),
++            matched_pairs=len(self.edges),
++            tiles=n,
++            placements=placements,
++            seam_validation=validation,
++        )
++
++
++class Mosaic:
++    def __init__(self, folder, report, limit):
++        self.folder = folder
++        self.names = [p["file"] for p in report["placements"]]
++        self.matrices = np.array([p["source_to_mosaic"] for p in report["placements"]])
++        w, h = self.size = np.array(report["size"])
++        corners = np.array([[0, 0, 1], [w, 0, 1], [0, h, 1], [w, h, 1]])
++        boxes = corners @ self.matrices.transpose(0, 2, 1)
++        start = np.floor(boxes.min(axis=(0, 1)))
++        span = np.ceil(boxes.max(axis=(0, 1))) - start
++        self.scale = min(1.0, limit / max(span))
++        self.width, self.height = np.maximum(1, np.ceil(span * self.scale).astype(int))
++        self.matrices[:, :, 2] -= start
++        self.matrices *= self.scale
++        boxes = (boxes - start) * self.scale
++        self.lo, self.hi = boxes.min(axis=1), boxes.max(axis=1)
++        centres = (self.lo + self.hi) / 2
++        self.tree = cKDTree(centres)
++        self.radius = np.max(np.linalg.norm(self.hi - centres, axis=1))
++        self.reduce = next(r for r in (8, 4, 2, 1) if self.scale * r <= 1 or r == 1)
++        # Cache a few source images per renderer, independent of slide size.
++        self.load = lru_cache(maxsize=8)(self._load)
++
++    def _load(self, idx):
++        flags = {
++            1: cv2.IMREAD_COLOR,
++            2: cv2.IMREAD_REDUCED_COLOR_2,
++            4: cv2.IMREAD_REDUCED_COLOR_4,
++            8: cv2.IMREAD_REDUCED_COLOR_8,
++        }
++        image = cv2.imread(str(self.folder / self.names[idx]), flags[self.reduce])
++        if image is None:
++            raise OSError(f"Could not read {self.names[idx]}")
++        low = cv2.GaussianBlur(image, (0, 0), max(1.0, 5.0 / self.reduce))
++        return image, low
++
++    def block(self, x, y, w, h):
++        # Feather illumination across the overlap. Use a single source for fine
++        # detail so small registration residuals do not blur cell boundaries.
++        base = np.zeros((h, w, 3), np.float32)
++        total = np.zeros((h, w), np.float32)
++        detail = np.zeros((h, w, 3), np.int16)
++        best = np.zeros((h, w), np.float32)
++        near = self.tree.query_ball_point(
++            [x + w / 2, y + h / 2], self.radius + math.hypot(w, h) / 2
++        )
++        for idx in sorted(near):
++            lo = np.maximum([x, y], np.floor(self.lo[idx]).astype(int))
++            hi = np.minimum([x + w, y + h], np.ceil(self.hi[idx]).astype(int))
++            bw, bh = hi - lo
++            if min(bw, bh) <= 0:
++                continue
++            mat = self.matrices[idx].copy()
++            mat[:, 2] -= lo
++            inv = cv2.invertAffineTransform(mat)
++            yy = np.arange(bh, dtype=np.float32)[:, None]
++            xx = np.arange(bw, dtype=np.float32)
++            sx = inv[0, 0] * xx + inv[0, 1] * yy + inv[0, 2]
++            sy = inv[1, 0] * xx + inv[1, 1] * yy + inv[1, 2]
++            sw, sh = self.size
++            weight = np.minimum(
++                np.minimum(sx, sw - 1 - sx) / sw, np.minimum(sy, sh - 1 - sy) / sh
++            )
++            left, top = lo - [x, y]
++            roi = np.s_[top : top + bh, left : left + bw]
++            inside = weight >= 0
++            if not inside.any():
++                continue
++            weight = np.where(inside, np.maximum(weight, 0.001) ** 3, 0).astype(np.float32)
++            src, low = self.load(idx)
++            mat[:, :2] *= self.size / src.shape[1::-1]
++            dims = (int(bw), int(bh))
++            smooth = cv2.warpAffine(low, mat, dims, borderMode=cv2.BORDER_REPLICATE)
++            base[roi] += smooth * weight[:, :, None]
++            total[roi] += weight
++            take = weight > best[roi]
++            if take.any():
++                sharp = cv2.warpAffine(src, mat, dims, borderMode=cv2.BORDER_REPLICATE)
++                detail[roi][take] = sharp[take].astype(np.int16) - smooth[take]
++                best[roi][take] = weight[take]
++        base /= np.maximum(total[:, :, None], 1e-12)
++        base += detail
++        base[total == 0] = 255
++        return np.clip(np.rint(base), 0, 255).astype(np.uint8)
++
++
++def preview(folder, report):
++    mosaic = Mosaic(folder, report, 1000)
++    image = mosaic.block(0, 0, mosaic.width, mosaic.height)
++    with TemporaryDirectory(dir=folder.parent) as tmp:
++        path = Path(tmp)
++        if not cv2.imwrite(str(path / "preview.jpg"), image):
++            raise OSError("Could not write preview")
++        (path / "registration.json").write_text(json.dumps(report))
++        for name in ("registration.json", "preview.jpg"):
++            os.replace(path / name, folder / name)
++
++
++def final(folder, report, tiff):
++    import pyvips
++    from openflexure_stitching.loading.image import OFSImage
++    from openflexure_stitching.stitching.vips_stitch import (
++        convert_jpeg_to_pyramidal_image,
++    )
++
++    mosaic = Mosaic(folder, report, 65000)
++    with TemporaryDirectory(dir=folder.parent) as tmp:
++        path = Path(tmp)
++        blocks = []
++        block_size = 1024
++        for y in range(0, mosaic.height, block_size):
++            for x in range(0, mosaic.width, block_size):
++                w, h = (
++                    min(block_size, mosaic.width - x),
++                    min(block_size, mosaic.height - y),
++                )
++                block = path / f"{x}_{y}.png"
++                if not cv2.imwrite(
++                    str(block),
++                    mosaic.block(x, y, w, h),
++                    [cv2.IMWRITE_PNG_COMPRESSION, 1],
++                ):
++                    raise OSError("Could not write mosaic block")
++                blocks.append(
++                    pyvips.Image.new_from_file(str(block), access="sequential")
++                )
++        out = path / "output"
++        out.mkdir()
++        jpg = out / (folder.parent.name + "_stitched.jpg")
++        joined = pyvips.Image.arrayjoin(
++            blocks,
++            across=math.ceil(mosaic.width / block_size),
++            halign="low",
++            valign="low",
++        )
++        joined.crop(0, 0, int(mosaic.width), int(mosaic.height)).jpegsave(
++            str(jpg), Q=95
++        )
++        tile = OFSImage(str(folder / mosaic.names[0]))
++        pixel = tile.pixel_size_um
++        convert_jpeg_to_pyramidal_image(
++            str(jpg), True, tiff, pixel / mosaic.scale if pixel else None
++        )
++        pyvips.Image.thumbnail(str(jpg), 256).jpegsave(
++            str(out / "stitched_thumbnail.jpg")
++        )
++        previous = path / "previous"
++        previous.mkdir()
++        published = []
++        try:
++            for src in sorted(out.iterdir(), key=lambda p: p.suffix == ".dzi"):
++                dest = folder / src.name
++                if dest.exists():
++                    os.replace(dest, previous / dest.name)
++                os.replace(src, dest)
++                published.append(dest)
++        except BaseException:
++            for dest in reversed(published):
++                os.replace(dest, out / dest.name)
++            for old in previous.iterdir():
++                os.replace(old, folder / old.name)
++            raise
++
++
++def run(folder, follow=False, tiff=False):
++    cv2.setNumThreads(1)
++    registration = Registration(folder)
++    done = threading.Event()
++    if follow:
++
++        def wait_for_close():
++            sys.stdin.buffer.read()
++            done.set()
++
++        threading.Thread(target=wait_for_close, daemon=True).start()
++    with (folder / "scan_log.jsonl").open("rb") as stream:
++        if not follow:
++            records = list(read_fields(stream))
++            if {r["image_file"] for r in records} != {
++                p.name for p in folder.glob("img_*.jpeg")
++            }:
++                raise ValueError(
++                    "Capture log and saved tiles differ. Check the scan before stitching."
++                )
++            # Captures are immutable during acquisition. For a later gallery re-stitch
++            # recompute if a tile has been replaced or the list changed.
++            cache = folder / "registration.json"
++            if cache.exists():
++                try:
++                    report = json.loads(cache.read_text())
++                except (OSError, ValueError):
++                    report = {}
++                cache_time = cache.stat().st_mtime_ns
++                if (
++                    report.get("histo_registration") == 2
++                    and [r["image_file"] for r in records]
++                    == [p["file"] for p in report["placements"]]
++                    and all(
++                        (folder / r["image_file"]).stat().st_mtime_ns <= cache_time
++                        for r in records
++                    )
++                ):
++                    preview(folder, report)
++                    final(folder, report, tiff)
++                    return
++            stream.seek(0)
++        while True:
++            # On EOF from the parent, drain the last completed capture before exiting.
++            closing = done.is_set()
++            count = len(registration.names)
++            deadline = time.monotonic() + 1.5
++            for record in read_fields(stream):
++                registration.add(record)
++                if follow and not closing and time.monotonic() > deadline:
++                    break
++            if len(registration.names) > count:
++                report = registration.solve()
++                preview(folder, report)
++            if not follow:
++                if not registration.names:
++                    raise ValueError("No captured fields to stitch")
++                final(folder, report, tiff)
++                return
++            if closing:
++                return
++            done.wait(0.4)
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser()
++    parser.add_argument("folder", type=Path)
++    parser.add_argument("--follow", action="store_true")
++    parser.add_argument("--tiff", action="store_true")
++    args = parser.parse_args()
++    run(args.folder, follow=args.follow, tiff=args.tiff)
+diff --git a/src/openflexure_microscope_server/scan_planners.py b/src/openflexure_microscope_server/scan_planners.py
+index 17a22b5..67db5c9 100644
+--- a/src/openflexure_microscope_server/scan_planners.py
++++ b/src/openflexure_microscope_server/scan_planners.py
+@@ -321,9 +321,10 @@ class ScanPlanner:
+ 
+         # Remove the expected position from the remaining locations list
+         # and check it's correct
+-        expected_pos = self._remaining_locations.pop(0)
++        expected_pos = self._remaining_locations[0]
+         if xyz_pos[:2] != expected_pos.xy_tuple:
+             raise RuntimeError("Wrong scan location visited!")
++        self._remaining_locations.pop(0)
+ 
+         # Append xy position for path_history
+         self._path_history.append(
+@@ -678,6 +679,337 @@ class SmartSpiral(RectGridPlanner):
+         )
+ 
+ 
++class SnakeFrontierPlanner(ScanPlanner):
++    """Inspect each field once, prioritising the tissue boundary after two blanks."""
++
++    def _parse(self, planner_settings: Optional[dict] = None) -> None:
++        if not planner_settings:
++            raise ValueError("Missing Histo Scan grid settings")
++        across = planner_settings.get("across") or (planner_settings["dx"], 0)
++        down = planner_settings.get("down") or (0, planner_settings["dy"])
++        self._across = enforce_xy_tuple(across)
++        self._down = enforce_xy_tuple(down)
++        self._inverse = np.linalg.inv([self._across, self._down])
++        self._max_dist = int(planner_settings.get("max_dist", 45000))
++        # Project the motor-travel rectangle onto both calibrated grid axes.
++        # The existing motor-space check clips rotated corners during traversal.
++        travel_radius = int(np.ceil(self._max_dist * np.abs(self._inverse).sum(axis=0).max()))
++        tile_cap = int(planner_settings.get("max_grid_radius", 0))
++        self._radius = min(tile_cap, travel_radius) if tile_cap else travel_radius
++        self._focus_deadband = int(planner_settings.get("focus_deadband", 30))
++        self._focus_samples: list[XYZPos] = []
++        self._centre_focus: dict[int, int] = {}
++        self._verified_row_focus: dict[XYPos, int] = {}
++        self._focus_span = int(planner_settings.get("focus_span", 1000))
++        self._previous_cell: Optional[XYPos] = None
++        self._last_z: Optional[int] = None
++        self._visited_cells: set[XYPos] = set()
++        self._tissue_frontier: set[XYPos] = set()
++        self._consecutive_blanks = 0
++        self._follow_specimen = bool(planner_settings.get("follow_specimen", False))
++        self._field_coverage: Optional[float] = None
++        self._detected_tissue: Optional[bool] = None
++        self._centre_edge_points: dict[XYPos, XYPos] = {}
++        self._unfocused_tissue_fields = 0
++        self._field_has_tissue = False
++        self._below_centre_threshold = False
++        self._centre_limits: list[str] = []
++        self._cells = self._specimen_cells() if self._follow_specimen else self._scan_cells()
++
++    def set_field_coverage(self, coverage: float, is_tissue: Optional[bool] = None) -> None:
++        """Record the measured tissue percentage for the current field."""
++        self._field_coverage = coverage
++        self._detected_tissue = is_tissue
++
++    def _row_pass(self, x: int, y: int, direction: int, required_end: int,
++                  blank_limit: int = 2):
++        """Check through the expected tissue span and stop after two blank fields."""
++        content = []
++        blanks = 0
++        while abs(x) <= self._radius and self._in_bounds(x, y):
++            yield x, y
++            if self._field_has_tissue:
++                content.append(x)
++                blanks = 0
++            else:
++                blanks += 1
++                if blanks >= blank_limit and (x - required_end) * direction >= 0:
++                    break
++            x += direction
++        return content
++
++    def _centre_pass(self, start: int, direction: int):
++        """Stop at the first field below 15% or at the configured travel boundary."""
++        content = []
++        x = start
++        while abs(x) <= self._radius and self._in_bounds(x, 0):
++            yield x, 0
++            if self._below_centre_threshold:
++                return content
++            if self._field_has_tissue:
++                content.append(x)
++            x += direction
++        # Use the remaining motor travel when it adds at least half a grid step.
++        # Its stage coordinates are recorded exactly, even though the spacing
++        # differs from that of the regular tiles.
++        stride = max(map(abs, self._across))
++        edge_index = self._max_dist / stride
++        if abs(x) <= self._radius and abs(x) - 0.5 < edge_index < abs(x):
++            edge = tuple(
++                start_pos + round(direction * delta * edge_index)
++                for start_pos, delta in zip(self._initial_position, self._across)
++            )
++            self._centre_edge_points[x, 0] = edge
++            yield x, 0
++            if self._below_centre_threshold:
++                return content
++            if self._field_has_tissue:
++                content.append(x)
++        if content:
++            self._centre_limits.append("right" if direction > 0 else "left")
++        return content
++
++    def _specimen_cells(self):
++        """Find the centre row's edges, then snake below and above it."""
++        right = yield from self._centre_pass(0, 1)
++        left = yield from self._centre_pass(-1, -1)
++        centre = left + right
++        if not centre:
++            return
++
++        for vertical in (1, -1):
++            previous = centre
++            # Finish the centre row on the left. Approach the upper pass
++            # from the anchor side after the lower pass ends.
++            direction = 1
++            blank_rows = 0
++            for distance in range(1, self._radius + 1):
++                y = vertical * distance
++                valid = [x for x in range(-self._radius, self._radius + 1)
++                         if self._in_bounds(x, y)]
++                if not valid:
++                    break
++                margin = 2 + 2 * blank_rows
++                low = max(valid[0], min(previous) - margin)
++                high = min(valid[-1], max(previous) + margin)
++                if low > high:
++                    break
++                start, end = (low, high) if direction == 1 else (high, low)
++                # If tissue reaches the near edge of the search window, first
++                # extend outward before continuing to the far side of the row.
++                yield start, y
++                near = [start] if self._field_has_tissue else []
++                if self._field_has_tissue:
++                    near.extend((yield from self._row_pass(
++                        start - direction, y, -direction, start - direction
++                    )))
++                far = yield from self._row_pass(start + direction, y, direction, end)
++                tissue = near + far
++                if tissue:
++                    previous = tissue
++                    blank_rows = 0
++                else:
++                    blank_rows += 1
++                    if blank_rows == 2:
++                        break
++                direction = -direction
++
++    def _scan_cells(self):
++        radius = self._radius
++        # Split the centre row so the scan can start on the user's current field.
++        yield from ((x, 0) for x in range(radius + 1) if self._in_bounds(x, 0))
++        for y in range(1, radius + 1):
++            xs = range(-radius, radius + 1)
++            for x in reversed(xs) if y % 2 else xs:
++                if self._in_bounds(x, y):
++                    yield x, y
++        # Approach the remaining half-row from the nearer end of the lower sweep.
++        xs = range(-radius, 0) if radius % 2 else range(-1, -radius - 1, -1)
++        yield from ((x, 0) for x in xs if self._in_bounds(x, 0))
++        for row in range(1, radius + 1):
++            xs = range(-radius, radius + 1)
++            for x in reversed(xs) if (row + radius) % 2 == 0 else xs:
++                if self._in_bounds(x, -row):
++                    yield x, -row
++
++    def _in_bounds(self, x: int, y: int) -> bool:
++        return all(abs(x * a + y * b) <= self._max_dist
++                   for a, b in zip(self._across, self._down))
++
++    def _steps(self, cell: XYPos) -> XYPos:
++        if cell in self._centre_edge_points:
++            return self._centre_edge_points[cell]
++        x, y = cell
++        return (self._initial_position[0] + x * self._across[0] + y * self._down[0],
++                self._initial_position[1] + x * self._across[1] + y * self._down[1])
++
++    def grid_index(self, xy_pos: XYPos) -> XYPos:
++        grid = (np.array(xy_pos) - self._initial_position) @ self._inverse
++        return int(round(grid[0])), int(round(grid[1]))
++
++    def _initial_location_list(self) -> list[FutureScanLocation]:
++        for cell in self._cells:
++            if cell not in self._visited_cells:
++                return [FutureScanLocation(self._steps(cell))]
++        return []
++
++    @property
++    def completion_reason(self) -> str:
++        if not self._follow_specimen:
++            return super().completion_reason
++        if not self.scan_complete:
++            raise RuntimeError("Scan is still running")
++        message = "Specimen sweep completed within the configured motor range."
++        if self._centre_limits:
++            sides = " and ".join(self._centre_limits)
++            message += f" Centre row hit the configured limit on the {sides} before reaching the 15% tissue edge."
++        if self._unfocused_tissue_fields:
++            message += f" {self._unfocused_tissue_fields} tissue fields failed focus verification and were excluded."
++        return message
++
++    def _predict_z(self, cell: tuple[int, int]) -> Optional[int]:
++        """Predict the focus height from a local plane through recent sites."""
++        if not self._focus_samples:
++            return None
++        x, y = self._steps(cell)
++        samples = np.asarray(self._focus_samples, dtype="float64")
++        dist2 = (samples[:, 0] - x) ** 2 + (samples[:, 1] - y) ** 2
++        order = np.argsort(dist2)
++        nearest = samples[order[0]]
++        local = samples[order[:6]]
++        if len(local) >= 4:
++            # Centre the coordinates so the least-squares fit stays well conditioned.
++            mx, my = float(local[:, 0].mean()), float(local[:, 1].mean())
++            design = np.c_[local[:, 0] - mx, local[:, 1] - my, np.ones(len(local))]
++            coeffs, _, rank, _ = np.linalg.lstsq(design, local[:, 2], rcond=None)
++            if rank == 3:
++                prediction = float(
++                    coeffs[0] * (x - mx) + coeffs[1] * (y - my) + coeffs[2]
++                )
++                residual = np.abs(design @ coeffs - local[:, 2])
++                if np.median(residual) <= max(4 * self._focus_deadband, 100):
++                    prediction = int(round(prediction))
++                else:
++                    prediction = int(round(np.median(local[:4, 2])))
++                if self._last_z is not None:
++                    prediction = int(
++                        max(self._last_z - 200, min(self._last_z + 200, prediction))
++                    )
++                return prediction
++        nearest_z = int(nearest[2])
++        if self._last_z is not None:
++            nearest_z = int(
++                max(self._last_z - 200, min(self._last_z + 200, nearest_z))
++            )
++        return nearest_z
++
++    def _row_entry_focus(self, cell: XYPos) -> Optional[int]:
++        """Extrapolate the measured height trend at the start of a new row."""
++        if not self._follow_specimen or self._previous_cell is None:
++            return None
++        x, y = cell
++        previous_y = self._previous_cell[1]
++        direction = y - previous_y
++        if abs(direction) != 1:
++            return None
++        for column in (x, x - 1, x + 1):
++            previous = self._verified_row_focus.get((column, previous_y))
++            before = self._verified_row_focus.get((column, previous_y - direction))
++            if previous is not None and before is not None:
++                change = max(-self._focus_span, min(self._focus_span, previous - before))
++                return previous + change
++        return None
++
++    def get_next_location_and_z_estimate(self) -> tuple[XYPos, Optional[int]]:
++        """Return the next site, and a Z estimate only when the plane has moved."""
++        if self.scan_complete:
++            raise RuntimeError("Can't get next position, scan is complete")
++        xy_pos = self._remaining_locations[0].xy_tuple
++        cell = self.grid_index(xy_pos)
++        # Re-enter the upper section at a nearby verified centre-row plane.
++        # A local Z limit is appropriate within a pass, but not across an
++        # entire specimen after the lower pass has changed focus height.
++        entering_upper = (
++            self._follow_specimen and cell[1] < 0
++            and self._previous_cell is not None and self._previous_cell[1] >= 0
++        )
++        if entering_upper and self._centre_focus:
++            nearest_column = min(self._centre_focus, key=lambda x: abs(x - cell[0]))
++            z = self._centre_focus[nearest_column]
++        else:
++            z = self._row_entry_focus(cell)
++            if z is None:
++                z = self._predict_z(cell)
++        if (
++            z is not None
++            and self._last_z is not None
++            and abs(z - self._last_z) <= self._focus_deadband
++        ):
++            # Keep the Z motor stationary for this XY move.
++            z = None
++        return xy_pos, z
++
++    def mark_location_visited(
++        self, xyz_pos: XYZPos, imaged: bool = True, focused: bool = True
++    ) -> None:
++        """Consume exactly one field whether it was saved or classified as glass."""
++        super().mark_location_visited(xyz_pos, imaged, focused)
++        self._last_z = xyz_pos[2]
++        cell = self.grid_index(xyz_pos[:2])
++        self._visited_cells.add(cell)
++        self._previous_cell = cell
++        if focused:
++            if self._follow_specimen:
++                self._verified_row_focus[cell] = xyz_pos[2]
++                if cell[1] == 0:
++                    self._centre_focus[cell[0]] = xyz_pos[2]
++            self._focus_samples.append(xyz_pos)
++            del self._focus_samples[:-64]
++        tissue = focused if self._detected_tissue is None else self._detected_tissue
++        self._detected_tissue = None
++        if tissue and not imaged:
++            self._unfocused_tissue_fields += 1
++        if self._follow_specimen:
++            self._field_has_tissue = tissue
++            self._below_centre_threshold = (
++                not focused if self._field_coverage is None else self._field_coverage < 15
++            )
++            self._field_coverage = None
++            self._remaining_locations = self._initial_location_list()
++            return
++
++        self._tissue_frontier.discard(cell)
++        x, y = cell
++        # Histo Scan reports a focus height for tissue only, even if glass is saved.
++        if focused:
++            self._consecutive_blanks = 0
++            for neighbour in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
++                if (
++                    neighbour not in self._visited_cells
++                    and max(map(abs, neighbour)) <= self._radius
++                    and self._in_bounds(*neighbour)
++                ):
++                    self._tissue_frontier.add(neighbour)
++        else:
++            self._consecutive_blanks += 1
++
++        if self._consecutive_blanks >= 2 and self._tissue_frontier:
++            next_cell = min(
++                self._tissue_frontier,
++                key=lambda candidate: (
++                    candidate[1] == y,
++                    abs(candidate[0] - x) + abs(candidate[1] - y),
++                    candidate,
++                ),
++            )
++            self._remaining_locations = [FutureScanLocation(self._steps(next_cell))]
++            self._consecutive_blanks = 0
++            return
++
++        # Resume the original sweep when there are no nearby tissue leads.
++        self._remaining_locations = self._initial_location_list()
++
++
+ class RegularGridPlanner(RectGridPlanner):
+     """A scan planner that performs a snake or a raster scan.
+ 
+diff --git a/src/openflexure_microscope_server/stitching.py b/src/openflexure_microscope_server/stitching.py
+index bafeeb1..8b9e36b 100644
+--- a/src/openflexure_microscope_server/stitching.py
++++ b/src/openflexure_microscope_server/stitching.py
+@@ -11,6 +11,7 @@ import os
+ import shlex
+ import signal
+ import subprocess
++import sys
+ import threading
+ from typing import IO, Optional
+ 
+@@ -233,6 +234,40 @@ class PreviewStitcher(BaseStitcher):
+                 raise (e)
+ 
+ 
++class HistoPreviewStitcher(PreviewStitcher):
++    """One incremental registration worker per slide. Closing stdin flushes the preview."""
++
++    def start(self) -> None:
++        self.validate_path()
++        with self._popen_lock:
++            if self._popen_obj is None or self._popen_obj.poll() is not None:
++                self._popen_obj = subprocess.Popen(
++                    [sys.executable, "-m", "openflexure_microscope_server.histo_stitch",
++                     "--follow", self.images_dir], stdin=subprocess.PIPE,
++                )
++
++    def wait(self) -> None:
++        process = self._popen_obj
++        if process is not None and process.stdin is not None:
++            process.stdin.close()
++        super().wait()
++        if process is not None and process.returncode:
++            logging.getLogger(__name__).warning(
++                "Histo preview exited with status %s. Final stitching will read the saved fields.",
++                process.returncode,
++            )
++
++    def stop(self) -> None:
++        """Reap the worker even when acquisition or stitching was interrupted."""
++        process = self._popen_obj
++        if process is not None:
++            if process.stdin is not None:
++                process.stdin.close()
++            if process.poll() is None:
++                process.terminate()
++            process.wait()
++
++
+ class FinalStitcher(BaseStitcher):
+     """A class to handle the final stitch for a scan."""
+ 
+@@ -371,3 +406,15 @@ class FinalStitcher(BaseStitcher):
+             lines.append(line)
+ 
+         return lines
++
++
++class HistoFinalStitcher(FinalStitcher):
++    """Render the gallery mosaic using the live worker's verified tile geometry."""
++
++    @property
++    def command(self) -> list[str]:
++        self.validate_path()
++        cmd = [sys.executable, "-m", "openflexure_microscope_server.histo_stitch"]
++        if "--stitch_tiff" in self._extra_args:
++            cmd.append("--tiff")
++        return [*cmd, self.images_dir]
+diff --git a/src/openflexure_microscope_server/things/camera/__init__.py b/src/openflexure_microscope_server/things/camera/__init__.py
+index df3e5b4..d00211f 100644
+--- a/src/openflexure_microscope_server/things/camera/__init__.py
++++ b/src/openflexure_microscope_server/things/camera/__init__.py
+@@ -860,6 +860,11 @@ class BaseCamera(OFMThing, ABC):
+             image, ofm_metadata, capture_mode, buffer_max=buffer_max
+         )
+ 
++    def buffered_capture_preview(self, buffer_id: int, width: int, height: int) -> NDArray:
++        """Read a small copy of the exact frame awaiting save."""
++        image, _, _ = self._memory_buffer.get_image(buffer_id, remove=False)
++        return np.asarray(image.resize((width, height), Image.Resampling.BOX))
++
+     @lt.action
+     def save_from_memory(
+         self,
+diff --git a/src/openflexure_microscope_server/things/scan_workflows.py b/src/openflexure_microscope_server/things/scan_workflows.py
+index efa8839e..036e3f0a 100644
+--- a/src/openflexure_microscope_server/things/scan_workflows.py
++++ b/src/openflexure_microscope_server/things/scan_workflows.py
+@@ -4,6 +4,9 @@ This module contains the base ``ScanWorkflow`` class that all workflows should s
+ as well as specific workflows.
+ """
+ 
++import json
++import time
++from pathlib import Path
+ from typing import (
+     Generic,
+     Literal,
+@@ -13,6 +16,8 @@ from typing import (
+     TypeVar,
+ )
+ 
++import cv2
++import numpy as np
+ from pydantic import BaseModel
+ 
+ import labthings_fastapi as lt
+@@ -20,7 +25,7 @@ import labthings_fastapi as lt
+ from openflexure_microscope_server.scan_planners import (
+     RegularGridPlanner,
+     ScanPlanner,
+-    SmartSpiral,
++    SnakeFrontierPlanner,
+ )
+ from openflexure_microscope_server.stitching import (
+     TARGET_STITCHING_DIMENSION,
+@@ -32,6 +37,7 @@ from openflexure_microscope_server.things.autofocus import (
+     MIN_TEST_IMAGE_COUNT,
+     AutofocusParams,
+     AutofocusThing,
++    SharpnessMethod,
+     SmartStackParams,
+     StackParams,
+ )
+@@ -55,6 +61,16 @@ from openflexure_microscope_server.ui import (
+ SettingModelType = TypeVar("SettingModelType", bound=BaseModel)
+ 
+ 
++def _preview_sharpness(frame: np.ndarray) -> float:
++    """Measure fine detail relative to local contrast in the captured preview."""
++    gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 else frame
++    gray = gray.astype(np.float32)
++    fine = cv2.GaussianBlur(gray, (0, 0), 0.7)
++    coarse = cv2.GaussianBlur(gray, (0, 0), 2.0)
++    detail = cv2.Laplacian(fine, cv2.CV_32F)
++    return float(detail.var() / max(1.0, (gray - coarse).var()))
++
++
+ class WorkflowStartError(lt.exceptions.InvocationError):
+     """The scan workflow cannot start, as the requested configuration is invalid."""
+ 
+@@ -499,32 +515,53 @@ class HistoScanSettingsModel(RectGridSettingsModel):
+     max_dist: int
+     skip_background: bool
+     smart_stack_params: SmartStackParams
++    max_grid_radius: int = 0
++    refocus_drop_ratio: float = 0.88
++    focus_deadband: int = 30
++    focus_check_enabled: bool = True
++    always_autofocus: bool = False
++    verify_background: bool = False
++    capture_background: bool = False
++    follow_specimen: bool = True
++    across: Optional[tuple[int, int]] = None
++    down: Optional[tuple[int, int]] = None
+ 
+ 
+ class HistoScanWorkflow(RectGridWorkflow[HistoScanSettingsModel], SmartStackMixin):
+-    """A workflow optimised for scanning Histopathology samples.
+-
+-    This workflow automatically plans its own path around a sample spiralling out from
+-    the centre position, scanning only where it detects sample.
+-    """
++    """Scan a specimen or the full configured area on a calibrated grid."""
+ 
+     display_name: str = lt.property(default="Histo Scan", readonly=True)
+     ui_blurb: str = lt.property(
+         default=(
+-            "This scan workflow is optimised for scanning H&E stained biopsies. It "
+-            "spirals out from the starting location, scanning only where it detects "
+-            "sample. It also works well for many other flat, well-featured samples."
++            "Start on the specimen. Histo Scan finds the tissue edges and snakes "
++            "through the lower and upper rows. Turn off Follow Specimen Edges to "
++            "check the whole configured area for separate specimens."
+         ),
+         readonly=True,
+     )
+ 
++    follow_specimen: bool = lt.setting(default=True)
++    """Follow the specimen from the starting field inside the configured range."""
++
+     _settings_model = HistoScanSettingsModel
+-    _planner_cls = SmartSpiral
++    _planner_cls = SnakeFrontierPlanner
+     # Thing Slots
+     _background_detector: ChannelDeviationLUV = lt.thing_slot()
+ 
+     # Scan settings
+ 
++    overlap: float = lt.setting(default=0.3, ge=0.1, le=0.7)
++    """The fraction that adjacent images overlap.
++
++    0.3 is required on this microscope: the stage repeats moves to about +/-100
++    pixels, so a 20% overlap leaves too little common image for the stitcher.
++    """
++
++    stack_min_images_to_test: int = lt.setting(
++        default=MIN_TEST_IMAGE_COUNT, ge=MIN_TEST_IMAGE_COUNT, le=MAX_TEST_IMAGE_COUNT
++    )
++    """Fallback stack size.  Only used if a fast autofocus cannot find a plane."""
++
+     skip_background: bool = lt.setting(default=True)
+     """Whether to detect and skip empty fields of view.
+ 
+@@ -534,10 +571,41 @@ class HistoScanWorkflow(RectGridWorkflow[HistoScanSettingsModel], SmartStackMixi
+     max_range: int = lt.setting(default=45000, ge=0)
+     """The maximum distance in steps from the centre of the scan."""
+ 
+-    equal_distances: bool = lt.setting(default=False)
++    max_grid_radius: int = lt.setting(default=0, ge=0, le=200)
++    """Optional tile radius. Zero covers every field within the configured motor travel."""
++
++    equal_distances: bool = lt.setting(default=True)
+     """Make the distances in x and y equal in motor steps, rather than in overlap.
+ 
+-    Uses the shorter distance (usually dy) as both dx and dy"""
++    Uses the shorter distance as both dx and dy.  This is the setting that
++    produced reliable, gap-free mosaics on this microscope."""
++
++    refocus_drop_ratio: float = lt.setting(default=0.88, ge=0.1, le=1.0)
++    """Refocus when preview sharpness falls below this fraction of the best recent value."""
++
++    focus_deadband: int = lt.setting(default=30, ge=0, le=1000)
++    """Only move Z on an XY move when the predicted height changes by more than this."""
++
++    focus_check_enabled: bool = lt.setting(default=True)
++    """Skip autofocus entirely when the preview is already sharp."""
++
++    always_autofocus: bool = lt.setting(default=False)
++    """Autofocus every tissue field before capturing.
++
++    Off by default: fields are only focused when the preview is softer than the
++    best recent field, on the first tissue field, or after a long stage move.
++    If a field stays soft it is still captured rather than dropped.
++    """
++
++    verify_background: bool = lt.setting(default=False)
++    """Run one quick focus before accepting that a field is empty glass.
++
++    This is always done when ``always_autofocus`` is enabled, because a defocused
++    tissue field can otherwise be discarded as background.
++    """
++
++    capture_background: bool = lt.setting(default=False)
++    """Also save fields classified as clear glass."""
+ 
+     # The noqa statement is because scan_name is unused but is needed for equivalence
+     # with other workflows that may want to validate the scan name.
+@@ -562,11 +630,10 @@ class HistoScanWorkflow(RectGridWorkflow[HistoScanSettingsModel], SmartStackMixi
+                 )
+         else:
+             self.logger.warning(
+-                "This scan will run in a spiral from the starting point "
+-                f"until you cancel it, or until it has moved by {self.max_range} steps "
+-                "in every direction. Make sure you watch it run to stop it leaving "
+-                "the area of interest, or (worse) leading the microscope's range "
+-                "of motion."
++                "This scan will run from the starting point until you cancel it, or "
++                f"until it has moved by {self.max_range} steps in every direction. "
++                "Make sure you watch it run to stop it leaving the area of interest, "
++                "or (worse) leading the microscope's range of motion."
+             )
+ 
+     @lt.property
+@@ -583,81 +650,302 @@ class HistoScanWorkflow(RectGridWorkflow[HistoScanSettingsModel], SmartStackMixi
+ 
+         Adjust dx and dy to be equal if `equal_distances` is set.
+         """
+-        # Make dx and dy equal if requested
++        height, width = self._csm.image_resolution
++        to_stage = self._csm.convert_image_to_stage_coordinates
++        stride = 1 - self.overlap
++        axes = [to_stage(x=width * stride, y=0), to_stage(x=0, y=height * stride)]
++        basis = np.array([[v["x"], v["y"]] for v in axes], dtype=float)
++        lengths = np.linalg.norm(basis, axis=1)
++        if min(lengths) == 0:
++            raise WorkflowStartError("Camera-stage mapping produced a zero grid step.")
+         if self.equal_distances:
+-            dx = abs(base_kwargs.get("dx", 0))
+-            dy = abs(base_kwargs.get("dy", 0))
+-            min_displacement = min(dx, dy)
+-            base_kwargs["dx"] = min_displacement
+-            base_kwargs["dy"] = min_displacement
+-
++            basis *= (min(lengths) / lengths)[:, None]
++        across, down = np.rint(basis).astype(int).tolist()
++        if across[0] * down[1] == across[1] * down[0]:
++            raise WorkflowStartError("Camera-stage mapping produced a degenerate grid.")
+         return HistoScanSettingsModel(
+             **base_kwargs,
++            across=tuple(across),
++            down=tuple(down),
+             max_dist=self.max_range,
+             skip_background=self.skip_background,
+             smart_stack_params=self.create_smart_stack_params(
+                 save_on_failure=not self.skip_background
+             ),
++            max_grid_radius=self.max_grid_radius,
++            refocus_drop_ratio=self.refocus_drop_ratio,
++            focus_deadband=self.focus_deadband,
++            focus_check_enabled=self.focus_check_enabled,
++            always_autofocus=self.always_autofocus,
++            verify_background=self.verify_background,
++            capture_background=self.capture_background,
++            follow_specimen=self.follow_specimen,
+         )
+ 
+     def pre_scan_routine(self, settings: HistoScanSettingsModel) -> None:
+-        """Autofocus before starting the scan.
++        """Prepare the field log. The first tissue field establishes the focus reference.
+ 
+         :param settings: The settings for this scan as a HistoScanSettingsModel
+         """
+-        self._autofocus.looping_autofocus(
+-            dz=settings.autofocus_params.dz, start="centre"
+-        )
++        self._sharpness_reference: Optional[float] = None
++        self._capture_sharpness_reference: Optional[float] = None
++        self._planner: Optional[SnakeFrontierPlanner] = None
++        self._previous_field: Optional[tuple[int, int]] = None
++        self._focus_after_transition = False
++        images_dir = Path(settings.capture_params.images_dir.abs_data_path)
++        self._scan_log_path = images_dir / "scan_log.jsonl"
+ 
+     def new_scan_planner(
+         self, settings: HistoScanSettingsModel, position: Mapping[str, int]
+     ) -> ScanPlanner:
+-        """Return a new scan planner object.
++        """Return a new snake-frontier planner and keep it for step logging.
+ 
+         :param settings: The settings for this scan as a HistoScanSettingsModel
+         :param position: The starting position as a mapping of axes names to int.
+         """
+-        # The initial plan for the scan should be a single x,y position. All future
+-        # moves will be planned around this point. In future, route planner could
+-        # have multiple starting positions, each of which will be visited before the
+-        # scan can end.
+         planner_settings = {
+             "dx": settings.dx,
+             "dy": settings.dy,
+             "max_dist": settings.max_dist,
++            "max_grid_radius": settings.max_grid_radius,
++            "across": settings.across,
++            "down": settings.down,
++            "focus_deadband": settings.focus_deadband,
++            "focus_span": settings.autofocus_params.dz,
++            "follow_specimen": settings.follow_specimen and settings.skip_background,
+         }
+-        return self._planner_cls(
++        planner = self._planner_cls(
+             initial_position=(position["x"], position["y"]),
+             planner_settings=planner_settings,
+         )
++        self._planner = planner
++        return planner
++
++    def _sharpness_metric(self) -> SharpnessMethod:
++        """Prefer the camera's focus figure of merit when it is available."""
++        if getattr(self._cam, "supports_focus_fom", False):
++            return SharpnessMethod.FOCUS_FOM
++        return SharpnessMethod.JPEG
++
++    def _measure_sharpness(self, frame: np.ndarray) -> float:
++        """Score the same fresh preview used for tissue detection."""
++        return _preview_sharpness(frame)
++
++    def _update_sharpness_reference(self, value: float) -> None:
++        """Track the best recent sharpness, decaying slowly so it can adapt."""
++        if self._sharpness_reference is None:
++            self._sharpness_reference = value
++        else:
++            self._sharpness_reference = max(value, self._sharpness_reference * 0.99)
++
++    def _log_tile(
++        self,
++        xyz_pos: tuple[int, int, int],
++        *,
++        is_tissue: bool,
++        coverage: float,
++        sharpness: Optional[float],
++        refocused: bool,
++        image_file: Optional[str],
++        planned_z: Optional[int] = None,
++        initial_sharpness: Optional[float] = None,
++        focus_needs_review: bool = False,
++        capture_sharpness: Optional[float] = None,
++    ) -> None:
++        """Append one line to ``scan_log.jsonl`` for live inspection."""
++        log_path = getattr(self, "_scan_log_path", None)
++        if log_path is None:
++            return
++        gx = gy = None
++        if self._planner is not None:
++            gx, gy = self._planner.grid_index(xyz_pos[:2])
++        record = {
++            "gx": gx,
++            "gy": gy,
++            "x_step": int(xyz_pos[0]),
++            "y_step": int(xyz_pos[1]),
++            "z_step": int(xyz_pos[2]),
++            "planned_z_step": None if planned_z is None else int(planned_z),
++            "is_tissue": bool(is_tissue),
++            "tissue_fraction": round(coverage / 100.0, 4),
++            "sharpness": sharpness,
++            "initial_sharpness": initial_sharpness,
++            "focus_needs_review": focus_needs_review,
++            "capture_sharpness": capture_sharpness,
++            "refocused": bool(refocused),
++            "image_file": image_file,
++            "timestamp": time.time(),
++        }
++        with log_path.open("a", encoding="utf-8") as log_file:
++            log_file.write(json.dumps(record) + "\n")
+ 
+     def acquisition_routine(
+         self, settings: HistoScanSettingsModel, xyz_pos: tuple[int, int, int]
+     ) -> tuple[bool, Optional[int], int]:
+-        """Overload to set the acquisition routine that happens at each scan site.
++        """Capture one tile, focusing it fully and never dropping a soft field.
+ 
+-        :param settings: The settings for this scan, which should be a SettingModelType
+-        :param xyz_pos: The current position as a tuple or 3 ints.
+-        :return: A tuple of whether an image was taken, the z-position for focus, and
+-            the number of images captured at this site.
+-            If failed to find focus, returns for the focus z-position.
++        Every tissue field is autofocused when ``always_autofocus`` is set.  The
++        sharpness threshold is relative to the best recent field, not an absolute
++        value, so dim tissue at the edge of the slide is still captured.  If the
++        stored frame is still soft after focusing, one more focused capture is
++        taken and the sharper of the two is kept.
++
++        :param settings: The settings for this scan.
++        :param xyz_pos: The current position as a tuple of 3 ints.
++        :return: Whether an image was taken, the focus height, and images captured.
+         """
+-        if settings.skip_background:
+-            # If skipping background, take an image to check if current field of view
+-            # is background
+-            image_array = self._cam.grab_as_array(stream_name="lores")
+-            capture_image, bg_message = self._background_detector.image_is_sample(
+-                image_array
++        def preview():
++            # Flush buffered frames after motion without a fixed settling delay.
++            self._cam.discard_frames()
++            return self._cam.grab_as_array(stream_name="lores")
++
++        def focus(span):
++            self._autofocus.fast_autofocus(
++                dz=max(1, int(span)),
++                start="centre",
++                sharpness_metric=self._sharpness_metric(),
+             )
+-            del image_array
+-
+-            if not capture_image:
+-                # Return early if the image is background.
+-                msg = f"Skipping {xyz_pos} as it is {bg_message}."
+-                self.logger.info(msg)
+-                return False, None, 0
+ 
+-        return self._perform_smart_stack(settings, xyz_pos)
++        if self._planner is not None:
++            cell = self._planner.grid_index(xyz_pos[:2])
++            if self._previous_field is not None:
++                px, py = self._previous_field
++                x, y = cell
++                if (y < 0 and y != py) or max(abs(x - px), abs(y - py)) > 1:
++                    self._focus_after_transition = True
++            self._previous_field = cell
++
++        frame = preview()
++        coverage = 100.0
++        refocused = False
++        is_tissue = True
++        z = xyz_pos[2]
++        full_span = int(settings.autofocus_params.dz)
++        if settings.skip_background:
++            detector = self._background_detector
++            coverage = detector.get_sample_coverage(frame)
++            if coverage <= detector.min_sample_coverage and (
++                settings.verify_background or settings.always_autofocus
++            ):
++                # A blurred field can look empty.  Search the full range so a
++                # defocused tissue field is not mistaken for clear glass.
++                focus(full_span if settings.always_autofocus else min(600, full_span))
++                refocused = True
++                frame = preview()
++                coverage = detector.get_sample_coverage(frame)
++                if coverage <= detector.min_sample_coverage:
++                    # Do not propagate a spurious focus peak measured on blank glass.
++                    self._stage.move_absolute(z=z)
++                else:
++                    z = self._stage.get_xyz_position()[2]
++            is_tissue = coverage > detector.min_sample_coverage
++
++        sharpness = initial_sharpness = capture_sharpness = None
++        focus_needs_review = False
++        filename = None
++        mode = settings.capture_params.capture_mode
++        if is_tissue:
++            sharpness = initial_sharpness = self._measure_sharpness(frame)
++            reference = self._sharpness_reference
++            ratio = settings.refocus_drop_ratio
++            # Compare with the best recent field only: an absolute cut-off rejects
++            # dim but correctly focused tissue at the slide edges.
++            minimum = max(1e-3, ratio * (reference or 0.0))
++            capture_minimum = max(1e-3, ratio * (self._capture_sharpness_reference or 0.0))
++            narrow_span = min(400, full_span)
++            needs_anchor = reference is None or self._focus_after_transition
++            must_focus = not refocused and (
++                settings.always_autofocus or needs_anchor or not settings.focus_check_enabled
++            )
++            if must_focus:
++                if settings.always_autofocus:
++                    spans = [full_span]
++                elif reference is None:
++                    # Very first tissue field: search the whole configured range.
++                    spans = [full_span, narrow_span]
++                else:
++                    # A long move or a soft field: try the short sweep first so a
++                    # crossing back to the other side of the slide is quick.
++                    spans = [narrow_span, full_span]
++            elif sharpness < minimum:
++                spans = [narrow_span, full_span]
++            else:
++                spans = []
++            for span in spans:
++                focus(span)
++                z = self._stage.get_xyz_position()[2]
++                frame = preview()
++                sharpness = self._measure_sharpness(frame)
++                refocused = True
++                if sharpness >= minimum:
++                    break
++            if settings.always_autofocus and sharpness < minimum:
++                # The peak may have been outside the first sweep window.  Search
++                # again from the new plane before accepting the field.
++                focus(full_span)
++                z = self._stage.get_xyz_position()[2]
++                frame = preview()
++                sharpness = self._measure_sharpness(frame)
++                refocused = True
++
++            # Capture once, and if the stored frame is softer than expected take
++            # a second focused capture and keep whichever is sharper.
++            captures: list[tuple[float, int, int]] = []
++            for attempt in range(2 if settings.always_autofocus else 1):
++                if attempt:
++                    focus(full_span)
++                    z = self._stage.get_xyz_position()[2]
++                    frame = preview()
++                    sharpness = self._measure_sharpness(frame)
++                    refocused = True
++                height, width = frame.shape[:2]
++                buffer_id = self._cam.capture_to_memory(
++                    capture_mode=mode, buffer_max=2
++                )
++                captured = self._cam.buffered_capture_preview(buffer_id, width, height)
++                captures.append((self._measure_sharpness(captured), buffer_id, z))
++                if captures[0][0] >= capture_minimum:
++                    break
++            capture_sharpness, buffer_id, z = max(captures, key=lambda item: item[0])
++            filename = f"img_{xyz_pos[0]}_{xyz_pos[1]}_{z}.jpeg"
++            self._cam.save_from_memory(
++                settings.capture_params.images_dir.join(filename), buffer_id
++            )
++            self._cam.clear_buffers()
++            if capture_sharpness >= capture_minimum:
++                self._capture_sharpness_reference = max(
++                    capture_sharpness, (self._capture_sharpness_reference or 0.0) * 0.99
++                )
++            self._update_sharpness_reference(sharpness)
++            focus_needs_review = capture_sharpness < capture_minimum
++            self._focus_after_transition = focus_needs_review
++            if focus_needs_review:
++                self.logger.warning(
++                    "Tile %s stayed soft after autofocus (sharpness %.2f). "
++                    "Keeping the sharpest capture.",
++                    xyz_pos[:2],
++                    capture_sharpness,
++                )
++            elif refocused and settings.skip_background:
++                coverage = detector.get_sample_coverage(frame)
++        elif settings.capture_background:
++            filename = f"img_{xyz_pos[0]}_{xyz_pos[1]}_{z}.jpeg"
++            self._cam.capture_and_save_to_path(
++                path=settings.capture_params.images_dir.join(filename), capture_mode=mode
++            )
++        self._log_tile(
++            (xyz_pos[0], xyz_pos[1], z), is_tissue=is_tissue, coverage=coverage,
++            sharpness=sharpness, refocused=refocused, image_file=filename,
++            planned_z=xyz_pos[2], initial_sharpness=initial_sharpness,
++            focus_needs_review=focus_needs_review, capture_sharpness=capture_sharpness,
++        )
++        if self._planner is not None:
++            self._planner.set_field_coverage(coverage, is_tissue)
++        return (
++            filename is not None,
++            z if filename is not None and is_tissue else None,
++            int(filename is not None),
++        )
+ 
+     @lt.action
+     def check_background(self) -> str:
+@@ -686,10 +974,39 @@ class HistoScanWorkflow(RectGridWorkflow[HistoScanSettingsModel], SmartStackMixi
+         """Return the UI for the workflow's settings in the scan tab."""
+         scan_settings = UIElementList(
+             [
++                property_control_for(
++                    self, "follow_specimen", label="Follow Specimen Edges"
++                ),
+                 property_control_for(
+                     self, "overlap", label="Image Overlap (0.1-0.7)", step=0.05
+                 ),
+-                *self.smart_stack_property_controls(),
++                property_control_for(
++                    self,
++                    "max_grid_radius",
++                    label="Grid radius in tiles (0 = full travel)",
++                    step=1,
++                ),
++                property_control_for(
++                    self, "always_autofocus", label="Autofocus Every Tile"
++                ),
++                property_control_for(
++                    self, "focus_check_enabled", label="Skip Autofocus When Sharp"
++                ),
++                property_control_for(
++                    self,
++                    "refocus_drop_ratio",
++                    label="Refocus Below Fraction of Best Sharpness",
++                    step=0.05,
++                ),
++                property_control_for(
++                    self, "focus_deadband", label="Z Plane Deadband (steps)", step=10
++                ),
++                property_control_for(
++                    self, "verify_background", label="Verify Background With Quick Focus"
++                ),
++                property_control_for(
++                    self, "capture_background", label="Save Empty Glass Fields"
++                ),
+                 property_control_for(
+                     self, "autofocus_dz", label="Autofocus Range (steps)", step=200
+                 ),
+diff --git a/src/openflexure_microscope_server/things/smart_scan.py b/src/openflexure_microscope_server/things/smart_scan.py
+index 100cff3..f704dea 100644
+--- a/src/openflexure_microscope_server/things/smart_scan.py
++++ b/src/openflexure_microscope_server/things/smart_scan.py
+@@ -49,7 +49,7 @@ from openflexure_microscope_server.utilities import (
+ 
+ # Things
+ from .camera import BaseCamera
+-from .scan_workflows import ScanWorkflow
++from .scan_workflows import HistoScanWorkflow, ScanWorkflow
+ from .stage import BacklashCompensation, BaseStage
+ 
+ T = TypeVar("T")
+@@ -393,11 +393,13 @@ class SmartScanThing(OFMThing):
+             # However the scan finishes, unset all variables and release lock
+             self._ongoing_scan = None
+             self._scan_data = None
+-            self._scan_lock.release()
+-            # Ensure any PreviewStitcher created cannot be reused.
+-            self._preview_stitcher = None
+-            # Remove any scan folders containing zero images.
+-            self.purge_empty_scans()
++            try:
++                if isinstance(self._preview_stitcher, stitching.HistoPreviewStitcher):
++                    self._preview_stitcher.stop()
++                self.purge_empty_scans()
++            finally:
++                self._preview_stitcher = None
++                self._scan_lock.release()
+ 
+     def _set_final_details_add_to_db(self) -> None:
+         """Set the final Live Scan details and add scan to the gallery database."""
+@@ -437,18 +439,18 @@ class SmartScanThing(OFMThing):
+ 
+         :returns: the (x,y,z) with the chosen z_estimate
+         """
+-        if z_estimate is None:
+-            z_estimate = self._stage.position["z"]
+-
+         self.logger.info(f"Moving to {next_point}")
+         self._stage.move_absolute(
+             x=next_point[0],
+             y=next_point[1],
+-            z=z_estimate,
++            **({"z": z_estimate} if z_estimate is not None else {}),
+             backlash_compensation=BacklashCompensation.XY_ONLY,
+         )
+ 
+-        return (next_point[0], next_point[1], z_estimate)
++        position = self._stage.get_xyz_position()
++        if position[:2] != next_point:
++            raise RuntimeError(f"Stage reported {position[:2]} after move to {next_point}")
++        return position
+ 
+     @_scan_running
+     def _collect_scan_data(self, workflow: ScanWorkflow) -> ActiveScanData:
+@@ -501,9 +503,9 @@ class SmartScanThing(OFMThing):
+         if self._preview_stitcher is None:
+             # This scan can't stitch.
+             return
+-        # Begin stitching once two images are captured
++        minimum = 1 if isinstance(self._preview_stitcher, stitching.HistoPreviewStitcher) else MIN_IMAGES_TO_STITCH
+         if (
+-            self.scan_data.image_count >= MIN_IMAGES_TO_STITCH
++            self.scan_data.image_count >= minimum
+             and not self._preview_stitcher.running
+         ):
+             self._preview_stitcher.start()
+@@ -551,7 +553,9 @@ class SmartScanThing(OFMThing):
+             if self.scan_data.stitching_settings is not None:
+                 # Settings exist, so create preview stitcher
+                 stitching_settings = self.scan_data.stitching_settings
+-                self._preview_stitcher = stitching.PreviewStitcher(
++                preview_cls = (stitching.HistoPreviewStitcher if isinstance(workflow, HistoScanWorkflow)
++                               else stitching.PreviewStitcher)
++                self._preview_stitcher = preview_cls(
+                     images_dir,
+                     overlap=stitching_settings.overlap,
+                     correlation_resize=stitching_settings.correlation_resize,
+@@ -607,7 +611,7 @@ class SmartScanThing(OFMThing):
+         """
+         workflow_settings = self.scan_data.workflow_settings
+         route_planner = workflow.new_scan_planner(
+-            workflow_settings, self._stage.position
++            workflow_settings, self.scan_data.starting_position
+         )
+ 
+         # The loop tests if the scan should continue, moves to the next position,
+@@ -616,15 +620,9 @@ class SmartScanThing(OFMThing):
+         # and updates the zip file with new images.
+         while not route_planner.scan_complete:
+             check_free_disk_space(self.data_dir)
+-            self._manage_stitching_threads()
+ 
+             next_pos_xy, z_est = route_planner.get_next_location_and_z_estimate()
+-            new_pos_xyz = self._move_to_next_point(next_pos_xy, z_est)
+-            current_pos_xyz = (
+-                new_pos_xyz[0],
+-                new_pos_xyz[1],
+-                self._stage.position["z"],
+-            )
++            current_pos_xyz = self._move_to_next_point(next_pos_xy, z_est)
+             imaged, focus_height, site_image_count = workflow.acquisition_routine(
+                 workflow_settings, current_pos_xyz
+             )
+@@ -633,7 +631,7 @@ class SmartScanThing(OFMThing):
+                 focused = False
+             else:
+                 focused = True
+-                current_pos_xyz = (new_pos_xyz[0], new_pos_xyz[1], focus_height)
++                current_pos_xyz = (*current_pos_xyz[:2], focus_height)
+ 
+             route_planner.mark_location_visited(
+                 current_pos_xyz, imaged=imaged, focused=focused
+@@ -641,6 +639,7 @@ class SmartScanThing(OFMThing):
+ 
+             if imaged:
+                 self.scan_data.image_count += site_image_count
++                self._manage_stitching_threads()
+                 # Add it to the incremental zip
+                 self.ongoing_scan.zip_files()
+             self.ongoing_scan.save_scan_log(self)
+@@ -674,7 +673,8 @@ class SmartScanThing(OFMThing):
+         """Update the scan zip and perform final stitch of the data."""
+         if self._latest_scan_live_details is not None:
+             self._latest_scan_live_details.scan_phase = "Stitching"
+-        if self.scan_data.image_count <= 1:
++        minimum = 1 if isinstance(self._preview_stitcher, stitching.HistoPreviewStitcher) else MIN_IMAGES_TO_STITCH
++        if self.scan_data.image_count < minimum:
+             self.logger.info("Not performing a stitch as not enough images captured")
+             return
+ 
+@@ -690,7 +690,11 @@ class SmartScanThing(OFMThing):
+         stitching_settings = self.scan_data.stitching_settings
+         if self.scan_data.stitch_automatically and stitching_settings is not None:
+             self.logger.info("Stitching final image (may take some time)...")
+-            self.stitch_scan(scan_name=self.ongoing_scan.name)
++            try:
++                self.stitch_scan(scan_name=self.ongoing_scan.name)
++            except ChildProcessError as error:
++                self._save_final_scan_data(scan_result=f"Stitch failed: {error}")
++                raise
+ 
+     stitch_tiff: bool = lt.setting(default=False)
+     """Whether or not to also produce a pyramidal tiff at the end of a scan."""
+@@ -802,7 +806,9 @@ class SmartScanThing(OFMThing):
+             # stitiched.
+             return
+ 
+-        final_stitcher = stitching.FinalStitcher(
++        histo = os.path.isfile(os.path.join(scan_dir_obj.images_dir, "scan_log.jsonl"))
++        stitcher_cls = stitching.HistoFinalStitcher if histo else stitching.FinalStitcher
++        final_stitcher = stitcher_cls(
+             scan_dir_obj.images_dir,
+             logger=self.logger,
+             stitch_tiff=self.stitch_tiff,
+@@ -815,6 +821,8 @@ class SmartScanThing(OFMThing):
+             time.sleep(1)
+             raise e
+         except ChildProcessError as e:
++            if histo:
++                raise
+             self.logger.error(f"Stitching failed: {e}", exc_info=e)
+         finally:
+             # Ignore missing when rebuilding as a scan in collection is not in the

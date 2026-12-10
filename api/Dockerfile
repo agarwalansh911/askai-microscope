@@ -24,7 +24,7 @@ COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip3 install --break-system-packages -r requirements.txt
 
-COPY ai.py server.py counting.py config.py store.py report_engine.py diagram_engine.py pdf_template.html ./
+COPY ai.py server.py counting.py config.py store.py report_engine.py diagram_engine.py measurement_engine.py pdf_template.html ./
 COPY report_templates ./report_templates
 ENV CELLPOSE_LOCAL_MODELS_PATH=/models/cellpose
 EXPOSE 8000

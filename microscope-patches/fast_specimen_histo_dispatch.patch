@@ -1,0 +1,22 @@
+--- a/fast_specimen.py
++++ b/fast_specimen.py
+@@ -564,7 +564,9 @@
+         wf._undo.append((obj, key, getattr(obj, key)))
+         setattr(obj, key, value)
+ 
+-    @wraps(type(smart).stitch_scan.func)
++    native_stitch = type(smart).stitch_scan.func
++
++    @wraps(native_stitch)
+     def stitch(scanner, scan_name):
+         if not wf._fit_lock.acquire(blocking=False):
+             raise RuntimeError("Another mosaic is being written.")
+@@ -578,6 +580,8 @@
+             if meta.scan_result in (None, "Unknown"):
+                 raise ValueError("This scan is still acquiring tiles.")
+             folder = Path(directory.images_dir)
++            if (folder / "scan_log.jsonl").is_file():
++                return native_stitch(scanner, scan_name)
+             if not list(folder.glob("img_*.jpeg")):
+                 raise ValueError("No specimen tiles to stitch.")
+             report = render(

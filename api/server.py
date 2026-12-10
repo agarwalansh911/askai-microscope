@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-import ai, counting, config, diagram_engine, report_engine, store
+import ai, counting, config, diagram_engine, measurement_engine, report_engine, store
 
 store.init_db()
 
@@ -461,6 +461,70 @@ async def generate_diagram(image: UploadFile = File(...), x_token: str = Header(
         return await asyncio.to_thread(diagram_engine.generate_diagrams_from_bytes, raw)
     except Exception as exc:
         raise HTTPException(500, f"Diagram generation failed: {exc}")
+
+
+@app.get("/api/calibration")
+def get_calibration(x_token: str = Header("")):
+    """Return physical lens calibration settings (um/px) per objective."""
+    check(x_token)
+    return measurement_engine.load_calibration()
+
+
+@app.post("/api/calibrate-lens")
+async def api_calibrate_lens(
+    magnification: str = Form(...),
+    nx1: float = Form(...),
+    ny1: float = Form(...),
+    nx2: float = Form(...),
+    ny2: float = Form(...),
+    known_um: float = Form(...),
+    image: UploadFile = File(...),
+    x_token: str = Header(""),
+):
+    """Save 2-point stage micrometer calibration for an objective lens."""
+    check(x_token)
+    raw = await image.read()
+    if not raw:
+        raise HTTPException(400, "Empty calibration image")
+    try:
+        from PIL import Image as PILImage
+        with PILImage.open(io.BytesIO(raw)) as img:
+            w, h = img.size
+        saved = measurement_engine.calibrate_lens_two_points(
+            magnification, nx1, ny1, nx2, ny2, known_um, w, h
+        )
+        return {"status": "ok", "magnification": magnification, "calibration": saved}
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/measure-cell")
+async def api_measure_cell(
+    nx: float = Form(...),
+    ny: float = Form(...),
+    magnification: str = Form("40x"),
+    granularity: str = Form("auto"),
+    image: UploadFile = File(...),
+    x_token: str = Header(""),
+):
+    """Segment a clicked cell with SAM 2.1 and compute actual length, width, and area."""
+    check(x_token)
+    raw = await image.read()
+    if not raw:
+        raise HTTPException(400, "Empty slide image")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"image too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)")
+    try:
+        return await asyncio.to_thread(
+            measurement_engine.measure_cell_at_point,
+            raw,
+            nx,
+            ny,
+            magnification,
+            granularity,
+        )
+    except Exception as exc:
+        raise HTTPException(400, f"Measurement failed: {exc}")
 
 class Item(BaseModel):
     question: str

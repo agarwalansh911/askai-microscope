@@ -1,0 +1,912 @@
+/* Ask AI - pixel-art teaching assistant for the OpenFlexure microscope.
+ * Injected as a standalone asset; it adds "Ask AI" and "QR Share" buttons to
+ * the existing left icon rail and renders its own panels on top of the page.
+ */
+(() => {
+  "use strict";
+  const API = "/api/v3";
+  const LS = "openflexure.askAi.v1";
+
+  // ---------------------------------------------------------------- utilities
+  const state = Object.assign(
+    {
+      demo: true,
+      base: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      serverKey: "",
+      ownKey: "",
+      useOwn: false,
+    },
+    JSON.parse(localStorage.getItem(LS) || "{}"),
+  );
+  const saveSettings = () => localStorage.setItem(LS, JSON.stringify(state));
+  const el = (tag, cls, html) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (html !== undefined) node.innerHTML = html;
+    return node;
+  };
+  const escapeHtml = (text) =>
+    String(text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const nice = (text) =>
+    escapeHtml(text)
+      .replace(/\*\*(.*?)\*\*/g, "<b>$1</b>")
+      .replace(/\n/g, "<br>");
+
+  async function api(path, options = {}) {
+    const response = await fetch(API + path, options);
+    if (!response.ok) {
+      let detail = "";
+      try {
+        let body = (await response.json()).detail || "";
+        if (Array.isArray(body)) {
+          detail = body.map((part) => part.msg || JSON.stringify(part)).join("; ");
+        } else if (typeof body === "object") {
+          detail = body.msg || JSON.stringify(body);
+        } else {
+          detail = String(body);
+        }
+      } catch (_) {
+        /* empty body */
+      }
+      throw new Error(detail || "Request failed (" + response.status + ")");
+    }
+    const text = await response.text();
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch (_) {
+      return text;
+    }
+  }
+  const jsonPost = (path, data) =>
+    api(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  const jsonPut = (path, data) =>
+    api(path, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+
+  async function action(thing, name, data) {
+    let invocation = await jsonPost("/" + thing + "/" + name, data || {});
+    if (!invocation || !invocation.id) return invocation;
+    for (let i = 0; i < 300; i++) {
+      const current = await api("/action_invocations/" + invocation.id);
+      if (["completed", "failed", "error", "cancelled"].includes(current.status)) {
+        if (current.status !== "completed") {
+          throw new Error(
+            (current.error && (current.error.detail || current.error.title)) ||
+              "Action " + name + " failed",
+          );
+        }
+        return current.output;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error("Timed out waiting for " + name);
+  }
+
+  async function dataUrl(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Could not load " + url);
+    const blob = await response.blob();
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  // ------------------------------------------------------------- pixel avatar
+  const ROBOT = [
+    "....bbbb....",
+    "...bwwwwb...",
+    "..bwwccwwb..",
+    "..bwccccwb..",
+    "..bwccccwb..",
+    "..bwwccwwb..",
+    "...bwwwwb...",
+    "..pp....pp..",
+    ".pppp..pppp.",
+    ".pppp..pppp.",
+    "..pp....pp..",
+    "...pp..pp...",
+  ];
+  const ROBOT_COLORS = {
+    b: "#6c4bd8",
+    w: "#e9e6ff",
+    c: "#00e5ff",
+    p: "#e8457c",
+  };
+  function robot() {
+    const grid = el("div", "aai-robot");
+    ROBOT.forEach((row) => {
+      const line = el("div", "aai-robot-row");
+      [...row].forEach((char) => {
+        const pixel = el("i");
+        if (ROBOT_COLORS[char]) pixel.style.background = ROBOT_COLORS[char];
+        line.append(pixel);
+      });
+      grid.append(line);
+    });
+    return grid;
+  }
+
+  // ------------------------------------------------------------------ styling
+  const style = document.createElement("style");
+  style.textContent = `
+  #aai-rail-btn { cursor: pointer; }
+  .aai-overlay { position: fixed; inset: 0; z-index: 12000; background: rgba(6,6,20,.90);
+    display: flex; align-items: stretch; justify-content: stretch; padding: 16px;
+    box-sizing: border-box; font-family: "Courier New", monospace; color: #e9e6ff;
+    image-rendering: pixelated; }
+  .aai-overlay::after { content:""; position:absolute; inset:0; pointer-events:none;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,.20) 0 2px, transparent 2px 4px); opacity:.5; }
+  .aai-shell { position: relative; display: grid; grid-template-columns: 410px minmax(0,1fr);
+    grid-template-rows: auto minmax(0,1fr); gap: 12px 14px; width: 100%; height: 100%;
+    border: 4px solid #00e5ff; background: #0f1024; padding: 12px; box-sizing: border-box;
+    box-shadow: 0 0 0 4px #0f1024, 10px 10px 0 #000; }
+  .aai-head { grid-column: 1 / -1; display:flex; align-items:center; gap:12px; padding:6px 10px 12px;
+    border-bottom:3px dashed #6c4bd8; }
+  .aai-title { font-weight:bold; letter-spacing:2px; font-size:17px; color:#00e5ff;
+    text-shadow: 3px 3px 0 #6c4bd8; text-transform:uppercase; }
+  .aai-sub { font-size:11px; color:#b9b4e8; }
+  .aai-close { margin-left:auto; background:#e8457c; color:#fff; border:3px solid #fff;
+    box-shadow:4px 4px 0 #000; padding:6px 12px; cursor:pointer; font-weight:bold;
+    font-family:inherit; text-transform:uppercase; }
+  .aai-close:active { transform:translate(3px,3px); box-shadow:1px 1px 0 #000; }
+  .aai-left { width: auto; min-width:0; display:flex; flex-direction:column; min-height:0;
+    background:#151735; border:3px solid #6c4bd8; padding:10px; box-sizing:border-box; }
+  .aai-right { flex:1; display:flex; flex-direction:column; gap:10px; min-width:0; }
+  .aai-chat { flex:1; overflow-y:auto; padding:6px; display:flex; flex-direction:column; gap:10px;
+    background:#0b0c1d; border:3px inset #6c4bd8; min-height:120px; }
+  .aai-msg { max-width:96%; padding:8px 10px; border:3px solid #e9e6ff; background:#222653;
+    box-shadow:4px 4px 0 #000; font-size:12px; line-height:1.55; word-break:break-word; }
+  .aai-msg.user { align-self:flex-end; background:#6c4bd8; border-color:#00e5ff; }
+  .aai-msg.ai { align-self:flex-start; }
+  .aai-msg .aai-who { font-size:10px; letter-spacing:1px; margin-bottom:5px; color:#00e5ff; }
+  .aai-msg.user .aai-who { color:#fff; }
+  .aai-robot { display:grid; grid-template-columns:repeat(12,5px); gap:1px; flex:none; }
+  .aai-robot-row { display:contents; }
+  .aai-robot i { width:5px; height:5px; display:block; background:transparent; }
+  .aai-inputbar { display:flex; gap:6px; margin-top:8px; }
+  .aai-input { flex:1; resize:none; height:64px; background:#0b0c1d; color:#e9e6ff;
+    border:3px solid #6c4bd8; padding:8px; font-family:inherit; font-size:12px; box-sizing:border-box; }
+  .aai-input:focus { outline:none; border-color:#00e5ff; }
+  .aai-send { background:#00e5ff; color:#06121a; border:3px solid #fff; box-shadow:4px 4px 0 #000;
+    font-family:inherit; font-weight:bold; cursor:pointer; padding:0 14px; text-transform:uppercase; }
+  .aai-send:disabled { opacity:.5; cursor:wait; }
+  .aai-chips { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px; }
+  .aai-chip { background:#222653; border:2px solid #6c4bd8; color:#b9b4e8; font-family:inherit;
+    font-size:10px; padding:4px 6px; cursor:pointer; }
+  .aai-chip:hover { border-color:#00e5ff; color:#fff; }
+  .aai-stage { position:relative; flex:1; min-height:300px; background:#000; border:3px solid #6c4bd8;
+    overflow:hidden; display:flex; align-items:center; justify-content:center; }
+  .aai-stage img { width:100%; height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; }
+  .aai-stage canvas { position:absolute; inset:0; width:100%; height:100%; cursor:crosshair; }
+  .aai-hint { position:absolute; left:8px; bottom:8px; background:rgba(8,8,24,.85);
+    border:2px solid #00e5ff; color:#00e5ff; padding:5px 8px; font-size:11px; pointer-events:none; }
+  .aai-preview { display:flex; gap:8px; align-items:center; min-height:78px; }
+  .aai-preview img { height:68px; width:68px; object-fit:cover; border:3px solid #6c4bd8; background:#000; }
+  .aai-preview .aai-meta { font-size:11px; color:#b9b4e8; line-height:1.6; }
+  .aai-btn { background:#e8457c; color:#fff; border:3px solid #fff; box-shadow:4px 4px 0 #000;
+    font-family:inherit; font-weight:bold; font-size:11px; padding:8px 10px; cursor:pointer;
+    text-transform:uppercase; }
+  .aai-btn.blue { background:#00e5ff; color:#06121a; }
+  .aai-btn.green { background:#43d17a; color:#071a0e; }
+  .aai-btn:active { transform:translate(3px,3px); box-shadow:1px 1px 0 #000; }
+  .aai-btn:disabled { opacity:.5; cursor:wait; }
+  .aai-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .aai-tabs { display:flex; gap:6px; margin-bottom:8px; }
+  .aai-tab { background:#222653; color:#b9b4e8; border:3px solid #6c4bd8; padding:6px 10px;
+    font-family:inherit; cursor:pointer; font-size:11px; text-transform:uppercase; }
+  .aai-tab.on { background:#00e5ff; color:#06121a; border-color:#fff; font-weight:bold; }
+  .aai-field { display:flex; flex-direction:column; gap:3px; margin-bottom:8px; }
+  .aai-field label { font-size:10px; color:#b9b4e8; letter-spacing:1px; text-transform:uppercase; }
+  .aai-field input, .aai-field select, .aai-field textarea { background:#0b0c1d; color:#e9e6ff;
+    border:3px solid #6c4bd8; padding:7px; font-family:inherit; font-size:12px; }
+  .aai-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:10px;
+    overflow-y:auto; flex:1; align-content:start; padding:6px; background:#0b0c1d; border:3px inset #6c4bd8; }
+  .aai-card { background:#222653; border:3px solid #6c4bd8; padding:6px; cursor:pointer; }
+  .aai-card.on { border-color:#00e5ff; background:#2d346b; box-shadow:inset 0 0 0 3px #00e5ff; }
+  .aai-card img { width:100%; height:88px; object-fit:cover; display:block; background:#000; }
+  .aai-card div { font-size:10px; margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .aai-qr { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  .aai-qr img { width:230px; height:230px; image-rendering:pixelated; border:4px solid #fff;
+    background:#fff; box-shadow:6px 6px 0 #000; }
+  .aai-note { font-size:11px; color:#b9b4e8; line-height:1.6; }
+  .aai-link { color:#00e5ff; }
+  .aai-hidden { display:none !important; }
+  .aai-dialog { display:block; }
+  @media (max-width: 900px) { .aai-shell { grid-template-columns:1fr; grid-template-rows:auto 42% minmax(0,1fr); } }
+  `;
+  document.head.append(style);
+
+  // --------------------------------------------------------------- panel root
+  let root = null;
+  let liveImage = null;
+  let cropData = null;
+  let fullData = null;
+  let history = [];
+  let lastAnswer = "";
+  let lastQuestion = "";
+  let currentView = "ask";
+  let galleryItems = [];
+  const selected = new Set();
+
+  function close() {
+    if (root) root.remove();
+    root = null;
+    stopLive();
+  }
+
+  function buildShell() {
+    root = el("div", "aai-overlay");
+    const shell = el("div", "aai-shell");
+    const head = el("div", "aai-head");
+    head.append(robot());
+    const heading = el("div");
+    heading.append(
+      el("div", "aai-title", "Ask AI // microscope lab"),
+      el(
+        "div",
+        "aai-sub",
+        "BOX A STRUCTURE ON THE LIVE IMAGE  \u2192  ASK  \u2192  LEARN",
+      ),
+    );
+    head.append(heading);
+    const closeButton = el("button", "aai-close", "X CLOSE");
+    closeButton.onclick = close;
+    head.append(closeButton);
+    shell.append(head);
+    return shell;
+  }
+
+  // ------------------------------------------------------------- live snapshot
+  let liveTimer = null;
+  const LIVE_URL = API + "/camera/snapshot";
+  async function refreshLive() {
+    if (!root || currentView !== "ask") return;
+    try {
+      const response = await fetch(LIVE_URL, { cache: "no-store" });
+      if (!response.ok) return;
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      if (liveImage) {
+        liveImage.src = url;
+        liveImage.onload = () => URL.revokeObjectURL(url);
+      }
+    } catch (_) {
+      /* microscope offline - keep the last frame */
+    }
+  }
+  function startLive() {
+    stopLive();
+    refreshLive();
+    liveTimer = setInterval(refreshLive, 600);
+  }
+  function stopLive() {
+    if (liveTimer) clearInterval(liveTimer);
+    liveTimer = null;
+  }
+
+  async function captureFullFrame() {
+    try {
+      const output = await action("camera", "grab_jpeg", {});
+      if (output && output.href) return await dataUrl(output.href);
+    } catch (_) {
+      /* fall back to the preview frame */
+    }
+    return liveImage ? liveImage.src : null;
+  }
+
+  // ------------------------------------------------------------- drag-to-box
+  function wireSelection(stage, canvas, preview, status) {
+    const ctx = canvas.getContext("2d");
+    let start = null;
+    let box = null;
+
+    const resize = () => {
+      const rect = stage.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    new ResizeObserver(resize).observe(stage);
+    resize();
+
+    const pos = (event) => {
+      const rect = canvas.getBoundingClientRect();
+      return [event.clientX - rect.left, event.clientY - rect.top];
+    };
+    const draw = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!box) return;
+      ctx.strokeStyle = "#00e5ff";
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 5]);
+      ctx.strokeRect(box.x, box.y, box.w, box.h);
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(0,229,255,.14)";
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+      ctx.fillStyle = "#00e5ff";
+      ctx.font = "bold 12px monospace";
+      ctx.fillText("SELECTED", box.x, Math.max(12, box.y - 5));
+    };
+    canvas.addEventListener("mousedown", (event) => {
+      start = pos(event);
+      box = { x: start[0], y: start[1], w: 0, h: 0 };
+      draw();
+    });
+    canvas.addEventListener("mousemove", (event) => {
+      if (!start) return;
+      const [x, y] = pos(event);
+      box = {
+        x: Math.min(start[0], x),
+        y: Math.min(start[1], y),
+        w: Math.abs(x - start[0]),
+        h: Math.abs(y - start[1]),
+      };
+      draw();
+    });
+    canvas.addEventListener("mouseup", async () => {
+      start = null;
+      if (!box || box.w < 8 || box.h < 8) {
+        box = null;
+        draw();
+        return;
+      }
+      // Map the box from the canvas to the image's real pixels, allowing for
+      // object-fit: contain letterboxing (the same maths the View tab uses).
+      const rect = canvas.getBoundingClientRect();
+      const iw = liveImage.naturalWidth || 320;
+      const ih = liveImage.naturalHeight || 240;
+      const scale = Math.min(rect.width / iw, rect.height / ih);
+      const shownW = iw * scale;
+      const shownH = ih * scale;
+      const offX = (rect.width - shownW) / 2;
+      const offY = (rect.height - shownH) / 2;
+      const sx = Math.max(0, Math.min(box.x - offX, shownW));
+      const sy = Math.max(0, Math.min(box.y - offY, shownH));
+      const sw = Math.max(1, Math.min(box.w, shownW - sx));
+      const sh = Math.max(1, Math.min(box.h, shownH - sy));
+      const pixelBox = [sx / scale, sy / scale, sw / scale, sh / scale];
+
+      const source = liveImage;
+      const cut = el("canvas");
+      cut.width = Math.round(pixelBox[2]);
+      cut.height = Math.round(pixelBox[3]);
+      const context = cut.getContext("2d");
+      context.drawImage(
+        source,
+        pixelBox[0],
+        pixelBox[1],
+        pixelBox[2],
+        pixelBox[3],
+        0,
+        0,
+        cut.width,
+        cut.height,
+      );
+      cropData = cut.toDataURL("image/jpeg", 0.92);
+      fullData = await captureFullFrame();
+      preview.innerHTML = "";
+      const thumb = el("img");
+      thumb.src = cropData;
+      preview.append(
+        thumb,
+        el(
+          "div",
+          "aai-meta",
+          "<b>REGION LOCKED</b><br>" +
+            Math.round(pixelBox[2]) +
+            " x " +
+            Math.round(pixelBox[3]) +
+            " px crop<br>Now type your question.",
+        ),
+      );
+      status.textContent = "Region selected - ask away!" ;
+    });
+  }
+
+  // --------------------------------------------------------------- ask panel
+  function askPanel() {
+    const left = el("div", "aai-left");
+    const tabs = el("div", "aai-tabs");
+    const askTab = el("button", "aai-tab on", "Click to Identify");
+    const settingsTab = el("button", "aai-tab", "Settings");
+    tabs.append(askTab, settingsTab);
+    left.append(tabs);
+
+    const askBody = el("div");
+    askBody.style.cssText = "display:flex;flex-direction:column;flex:1;min-height:0;";
+    const chat = el("div", "aai-chat");
+    const intro = el("div", "aai-msg ai");
+    intro.innerHTML =
+      '<div class="aai-who">PIXEL BOT</div>' +
+      "Hi! Drag a box on the live image around the part you want to identify, " +
+      "then ask me about it. I will look at both the zoomed crop and the whole frame.";
+    chat.append(intro);
+    const chips = el("div", "aai-chips");
+    [
+      "What is this exact part?",
+      "Why is it stained this colour?",
+      "How is it different from its neighbours?",
+      "Write a short lab-report note",
+    ].forEach((text) => {
+      const chip = el("button", "aai-chip", text);
+      chip.onclick = () => {
+        input.value = text;
+        input.focus();
+      };
+      chips.append(chip);
+    });
+    const input = el("textarea", "aai-input");
+    input.placeholder = "Type your question about the boxed area...";
+    const bar = el("div", "aai-inputbar");
+    const send = el("button", "aai-send", "ASK >");
+    bar.append(input, send);
+    const reportBtn = el("button", "aai-btn green", "Generate PDF report");
+    reportBtn.onclick = () => reportDialog();
+    askBody.append(chat, chips, bar, reportBtn);
+
+    const settingsBody = el("div", "aai-hidden");
+    settingsBody.style.cssText = "overflow-y:auto;flex:1;padding-right:4px;";
+    settingsBody.append(
+      field("Demo mode (canned answers, no internet)", "checkbox", "demo"),
+      field("AI base URL (OpenAI-compatible)", "text", "base"),
+      field("Model name", "text", "model"),
+      field("Server API key (shared)", "password", "serverKey"),
+      field("Use my own key instead", "checkbox", "useOwn"),
+      field("My API key (stored only in this browser)", "password", "ownKey"),
+    );
+    const apply = el("button", "aai-btn blue", "Save settings");
+    apply.onclick = async () => {
+      settingsBody.querySelectorAll("[data-key]").forEach((node) => {
+        const key = node.dataset.key;
+        state[key] =
+          node.type === "checkbox"
+            ? node.checked
+            : node.type === "password"
+              ? node.value
+              : node.value;
+      });
+      saveSettings();
+      await Promise.allSettled([
+        jsonPut("/ask_ai/demo_mode", state.demo),
+        jsonPut("/ask_ai/api_base_url", state.base),
+        jsonPut("/ask_ai/api_model", state.model),
+        jsonPut("/ask_ai/api_key", state.serverKey),
+      ]);
+      apply.textContent = "Saved!";
+      setTimeout(() => (apply.textContent = "Save settings"), 1400);
+    };
+    settingsBody.append(apply);
+    settingsBody.append(
+      el(
+        "div",
+        "aai-note",
+        "<br>Demo mode uses the microscope's built-in teaching guide and works " +
+          "with no key. To use a live AI, enter an OpenAI-compatible endpoint and " +
+          "key above. A key typed in 'My API key' stays in this browser and is sent " +
+          "with each question only.",
+      ),
+    );
+    askTab.onclick = () => {
+      askTab.classList.add("on");
+      settingsTab.classList.remove("on");
+      askBody.classList.remove("aai-hidden");
+      settingsBody.classList.add("aai-hidden");
+    };
+    settingsTab.onclick = () => {
+      settingsTab.classList.add("on");
+      askTab.classList.remove("on");
+      settingsBody.classList.remove("aai-hidden");
+      askBody.classList.add("aai-hidden");
+    };
+    left.append(askBody, settingsBody);
+
+    const right = el("div", "aai-right");
+    const stage = el("div", "aai-stage");
+    liveImage = el("img");
+    liveImage.alt = "Live microscope image";
+    const canvas = el("canvas");
+    const hint = el("div", "aai-hint", "DRAG A BOX ON THE IMAGE");
+    stage.append(liveImage, canvas, hint);
+    const preview = el("div", "aai-preview");
+    preview.append(
+      el(
+        "div",
+        "aai-meta",
+        "No region selected yet.<br>Drag a box on the live image to lock one in.",
+      ),
+    );
+    const status = el("div", "aai-note", "");
+    const clear = el("button", "aai-btn", "Clear selection");
+    clear.onclick = () => {
+      cropData = null;
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      preview.innerHTML =
+        '<div class="aai-meta">No region selected yet.<br>Drag a box on the live image.</div>';
+      status.textContent = "";
+    };
+    const row = el("div", "aai-row");
+    row.append(clear, status);
+    right.append(stage, preview, row);
+
+    send.onclick = async () => {
+      const question = input.value.trim();
+      if (!question) return;
+      if (!cropData) {
+        status.textContent = "Please drag a box around a structure first.";
+        return;
+      }
+      input.value = "";
+      send.disabled = true;
+      send.textContent = "...";
+      const bubble = el("div", "aai-msg user");
+      bubble.innerHTML = '<div class="aai-who">YOU</div>' + escapeHtml(question);
+      chat.append(bubble);
+      const waiting = el("div", "aai-msg ai");
+      waiting.innerHTML = '<div class="aai-who">PIXEL BOT</div>Thinking...';
+      chat.append(waiting);
+      chat.scrollTop = chat.scrollHeight;
+      try {
+        const payload = {
+          question,
+          images: [cropData, fullData].filter(Boolean),
+          history,
+          boxed_label: "selected microscope structure",
+        };
+        if (state.useOwn && state.ownKey) {
+          payload.api_key = state.ownKey;
+          payload.api_base_url = state.base;
+          payload.api_model = state.model;
+        }
+        const result = await action("ask_ai", "ask", payload);
+        lastAnswer = result.answer || "";
+        lastQuestion = question;
+        history.push({ question, answer: lastAnswer });
+        waiting.innerHTML =
+          '<div class="aai-who">PIXEL BOT' +
+          (result.source === "api" ? " // AI" : " // DEMO") +
+          "</div>" +
+          nice(lastAnswer);
+      } catch (error) {
+        waiting.innerHTML =
+          '<div class="aai-who">PIXEL BOT</div><span style="color:#ff8aa8">' +
+          escapeHtml(error.message) +
+          "</span>";
+      }
+      chat.scrollTop = chat.scrollHeight;
+      send.disabled = false;
+      send.textContent = "ASK >";
+    };
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        send.click();
+      }
+    });
+
+    wireSelection(stage, canvas, preview, status);
+    startLive();
+    return [left, right];
+  }
+
+  function field(label, type, key) {
+    const wrap = el("div", "aai-field");
+    if (type === "checkbox") {
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = Boolean(state[key]);
+      input.dataset.key = key;
+      const lab = el("label", "", label);
+      wrap.append(lab, input);
+    } else {
+      const lab = el("label", "", label);
+      const input = el("input");
+      input.type = type;
+      input.value = state[key] || "";
+      input.dataset.key = key;
+      wrap.append(lab, input);
+    }
+    return wrap;
+  }
+
+  // ------------------------------------------------------------- PDF dialog
+  function reportDialog() {
+    const dialog = el("div", "aai-overlay");
+    dialog.style.zIndex = 13000;
+    const box = el("div", "aai-shell aai-dialog");
+    box.style.cssText = "max-width:540px;height:auto;margin:auto;";
+    box.append(
+      el("div", "aai-title", "PDF LAB REPORT"),
+      el(
+        "div",
+        "aai-note",
+        "Add your details, then build a PDF containing the image and the explanation.",
+      ),
+    );
+    const fields = el("div");
+    ["name:Student name", "roll_number:Roll number", "class_number:Class / section", "title:Specimen / slide title"].forEach(
+      (item) => {
+        const [key, label] = item.split(":");
+        const wrap = el("div", "aai-field");
+        wrap.append(el("label", "", label));
+        const input = el("input");
+        input.dataset.report = key;
+        input.value = state["report_" + key] || "";
+        wrap.append(input);
+        fields.append(wrap);
+      },
+    );
+    const notes = el("textarea", "aai-input");
+    notes.placeholder = "Optional student notes...";
+    notes.style.height = "70px";
+    fields.append(notes);
+    box.append(fields);
+    const status = el("div", "aai-note", "");
+    const make = el("button", "aai-btn green", "BUILD PDF");
+    make.onclick = async () => {
+      const details = {};
+      fields.querySelectorAll("[data-report]").forEach((node) => {
+        details[node.dataset.report] = node.value;
+        state["report_" + node.dataset.report] = node.value;
+      });
+      saveSettings();
+      make.disabled = true;
+      status.textContent = "Building the report...";
+      try {
+        const result = await action("ask_ai", "make_report", {
+          name: details.name,
+          roll_number: details.roll_number,
+          class_number: details.class_number,
+          title: details.title,
+          question: lastQuestion || "What is the selected structure?",
+          answer:
+            lastAnswer ||
+            "The selected region was examined on the microscope slide.",
+          images: [fullData, cropData].filter(Boolean),
+          notes: notes.value,
+        });
+        status.innerHTML =
+          'Ready: <a class="aai-link" href="' +
+          API +
+          result.url +
+          '" download>Download PDF report</a>';
+        const link = document.createElement("a");
+        link.href = API + result.url;
+        link.download = result.filename;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      } catch (error) {
+        status.textContent = error.message;
+      }
+      make.disabled = false;
+    };
+    const cancel = el("button", "aai-btn", "BACK");
+    cancel.onclick = () => dialog.remove();
+    const row = el("div", "aai-row");
+    row.append(make, cancel, status);
+    box.append(row);
+    dialog.append(box);
+    document.body.append(dialog);
+  }
+
+  // -------------------------------------------------------------- QR gallery
+  async function openQr() {
+    if (root) {
+      root.remove();
+      root = null;
+    }
+    stopLive();
+    currentView = "qr";
+    const shell = buildShell();
+    shell.querySelector(".aai-sub").textContent =
+      "SELECT IMAGES  \u2192  GENERATE QR  \u2192  SCAN ON YOUR PHONE";
+    const left = el("div", "aai-left");
+    left.append(el("div", "aai-title", "IMAGE PICKER"));
+    const grid = el("div", "aai-grid");
+    left.append(grid);
+    const selectAll = el("button", "aai-btn blue", "Select all");
+    const generate = el("button", "aai-btn green", "Generate QR");
+    const status = el("div", "aai-note", "Loading images...");
+    const row = el("div", "aai-row");
+    row.append(selectAll, generate, status);
+    left.append(row);
+    const right = el("div", "aai-right");
+    const output = el("div");
+    output.style.cssText =
+      "flex:1;background:#0f1024;border:3px solid #6c4bd8;padding:14px;overflow:auto;";
+    output.append(
+      el("div", "aai-title", "YOUR DOWNLOAD CODE"),
+      el(
+        "div",
+        "aai-note",
+        "Select images on the left, then press Generate QR. Scan the code with your phone or tablet to open a ZIP of the chosen images.",
+      ),
+    );
+    right.append(output);
+    shell.append(left, right);
+    root = el("div", "aai-overlay");
+    root.append(shell);
+    document.body.append(root);
+
+    try {
+      galleryItems = (await api("/gallery/list_data")) || [];
+    } catch (error) {
+      status.textContent = error.message;
+      return;
+    }
+    grid.innerHTML = "";
+    galleryItems.forEach((item, index) => {
+      const card = el("div", "aai-card");
+      const thumb = el("img");
+      thumb.src = API + "/data/" + String(item.thumbnail_source || "").replace(/^\/+/, "");
+      thumb.onerror = () => (thumb.style.opacity = "0.2");
+      const caption = el("div", "", String(item.name || item.path || "image").split("/").pop());
+      card.append(thumb, caption);
+      const path = String(item.path || "").replace(/^\/+/, "");
+      const file =
+        item.card_type === "Scan" && item.gallery_info && item.gallery_info.stitched_jpeg
+          ? path + "/" + item.gallery_info.stitched_jpeg
+          : path;
+      card.onclick = () => {
+        const key = location.origin + API + "/data/" + file;
+        if (selected.has(key)) {
+          selected.delete(key);
+          card.classList.remove("on");
+        } else {
+          selected.add(key);
+          card.classList.add("on");
+        }
+        status.textContent = selected.size + " image(s) selected.";
+      };
+      grid.append(card);
+    });
+    status.textContent = galleryItems.length + " images found. Select the ones to share.";
+    selectAll.onclick = () => {
+      const all = selected.size === galleryItems.length;
+      selected.clear();
+      grid.querySelectorAll(".aai-card").forEach((card) =>
+        card.classList.toggle("on", !all),
+      );
+      if (!all) {
+        galleryItems.forEach((item) => {
+          const path = String(item.path || "").replace(/^\/+/, "");
+          const file =
+            item.card_type === "Scan" && item.gallery_info && item.gallery_info.stitched_jpeg
+              ? path + "/" + item.gallery_info.stitched_jpeg
+              : path;
+          selected.add(location.origin + API + "/data/" + file);
+        });
+      }
+      status.textContent = selected.size + " image(s) selected.";
+    };
+    generate.onclick = async () => {
+      if (!selected.size) {
+        status.textContent = "Select at least one image first.";
+        return;
+      }
+      generate.disabled = true;
+      status.textContent = "Building the QR code...";
+      try {
+        const result = await action("ask_ai", "make_qr_bundle", {
+          images: [...selected],
+          filenames: [...selected].map((url, i) => "image_" + (i + 1) + ".jpg"),
+          origin: location.origin,
+          label: "microscope images",
+        });
+        const panel = el("div", "aai-qr");
+        const code = el("img");
+        code.src = result.qr_data_url || API + result.qr_url;
+        const info = el("div");
+        info.innerHTML =
+          '<div class="aai-title">SCAN ME</div>' +
+          '<div class="aai-note">' +
+          result.count +
+          " image(s) bundled.<br><br>" +
+          '<a class="aai-link" href="' +
+          API +
+          result.zip_url +
+          '" download>Download the ZIP on this computer</a><br><br>' +
+          "Or scan the code with your phone to open:<br>" +
+          '<span style="word-break:break-all">' +
+          escapeHtml(result.share_url) +
+          "</span></div>";
+        panel.append(code, info);
+        output.append(panel);
+        status.textContent = "QR code ready!";
+      } catch (error) {
+        status.textContent = error.message;
+      }
+      generate.disabled = false;
+    };
+  }
+
+  // ------------------------------------------------------------------ opening
+  function openAsk() {
+    if (root) {
+      root.remove();
+      root = null;
+      stopLive();
+    }
+    currentView = "ask";
+    history = [];
+    lastAnswer = "";
+    lastQuestion = "";
+    cropData = null;
+    fullData = null;
+    const shell = buildShell();
+    shell.append(...askPanel());
+    root = el("div", "aai-overlay");
+    root.append(shell);
+    document.body.append(root);
+  }
+
+  // ------------------------------------------------------------- rail buttons
+  function addRailButton(id, title, icon, onClick, afterId) {
+    if (document.getElementById(id)) return;
+    const rail = document.getElementById("switcher-left");
+    if (!rail) return;
+    const link = el("a", "uk-link");
+    link.id = id;
+    link.setAttribute("uk-tooltip", "pos: right; title: " + title + "; delay: 500");
+    link.innerHTML =
+      '<span class="material-symbols-outlined">' +
+      icon +
+      "</span><div class=\"tabtitle\">" +
+      title +
+      "</div>";
+    link.onclick = (event) => {
+      event.preventDefault();
+      onClick();
+    };
+    const after = document.getElementById(afterId);
+    if (after && after.parentNode === rail) after.after(link);
+    else rail.append(link);
+  }
+
+  function init() {
+    addRailButton("ask-ai-tab-icon", "Ask AI", "smart_toy", openAsk, "control-tab-icon");
+    addRailButton(
+      "ask-ai-qr-tab-icon",
+      "QR Share",
+      "qr_code",
+      openQr,
+      "ask-ai-tab-icon",
+    );
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+  // Vue mounts the rail after DOMContentLoaded, so keep trying briefly.
+  let tries = 0;
+  const watcher = setInterval(() => {
+    if (!document.getElementById("ask-ai-tab-icon") && document.getElementById("switcher-left") && tries++ < 40) {
+      init();
+    } else if (tries >= 40 || document.getElementById("ask-ai-tab-icon")) {
+      clearInterval(watcher);
+    }
+  }, 250);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && root) close();
+  });
+})();

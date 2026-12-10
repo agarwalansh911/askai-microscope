@@ -766,6 +766,23 @@
   .pai-slider-row input { flex:1; cursor:pointer; }
   .pai-chip.active { background:var(--nb-active-bg) !important; color:var(--nb-active-ink) !important; }
 
+  /* Cell Measurement & Comparison Lab (Measure tab). */
+  .pai-cal-badge {
+    padding:3px 7px; border:2px solid #000; font:900 10px var(--nb-mono);
+    background:var(--nb-yellow); color:#000;
+  }
+  .pai-cal-badge.ok { background:var(--nb-green); }
+  .pai-bar-track {
+    width:100%; height:10px; border:2px solid #000; background:var(--nb-bg);
+  }
+  .pai-bar-fill { height:100%; width:0%; transition:width .25s ease; }
+  .pai-bar-a { background:#ea580c; }
+  .pai-bar-b { background:#0284c7; }
+  .pai-ratio-box {
+    padding:7px 8px; border:2px solid #000; background:var(--nb-sky); color:#000;
+    font-size:11px; font-weight:800; line-height:1.4;
+  }
+
   @media (max-height:700px), (max-width:640px) {
     .pai-microscope #switcher-left { width:78px; padding:6px 5px !important; gap:4px; }
     .pai-microscope #switcher-left > a { min-height:45px; padding:4px 2px; gap:2px; }
@@ -788,6 +805,7 @@
     { id: "ask-ai-qr-tab-icon", content: "ask-ai-qr-tab-content", button: "QR Share", icon: "qr_code", after: "ask-ai-tab-icon" },
     { id: "report-tab-icon", content: "report-tab-content", button: "Report", icon: "description", after: "ask-ai-qr-tab-icon" },
     { id: "zap-sketch-tab-icon", content: "zap-sketch-tab-content", button: "ZapSketch", icon: "draw", after: "report-tab-icon" },
+    { id: "measure-tab-icon", content: "measure-tab-content", button: "Measure", icon: "straighten", after: "zap-sketch-tab-icon" },
   ];
 
   function contentPanel(id, title, subtitle) {
@@ -806,7 +824,8 @@
     const head = el("div", "pai-head");
     const mark = id === "ask-ai-tab-content" ? "smart_toy"
       : id === "ask-ai-qr-tab-content" ? "qr_code"
-      : id === "zap-sketch-tab-content" ? "draw" : "description";
+      : id === "zap-sketch-tab-content" ? "draw"
+      : id === "measure-tab-content" ? "straighten" : "description";
     head.appendChild(neuLogo(mark));
     const heading = el("div");
     const t = el("div", "pai-title");
@@ -887,6 +906,7 @@
       if (tab.id === "ask-ai-qr-tab-icon") buildQr();
       if (tab.id === "report-tab-icon") buildReport();
       if (tab.id === "zap-sketch-tab-icon") buildZapSketch();
+      if (tab.id === "measure-tab-icon") buildMeasure();
       showTab(rail, tab.id);
     };
   }
@@ -1377,6 +1397,472 @@
     ui.body.append(left, right);
   }
 
+  // --------------------------------------------------- measure (SAM 2 length lab)
+  function buildMeasure() {
+    if (document.getElementById("measure-tab-content")) return;
+    const ui = contentPanel("measure-tab-content", "Measure", "CLICK ANY CELL  ->  MEASURE LENGTH  ->  SAVE");
+    if (!ui) return;
+    installPress(ui.panel);
+
+    const PALETTE = ["#ea580c", "#0284c7", "#16a34a", "#9333ea", "#db2777", "#d97706"];
+    let sourceBlob = null;
+    let sourceUrl = "";
+    let canvasMode = "measure"; // "measure" | "calibrate"
+    let calibrationMap = {};
+    let measuredCells = []; // [{ id, name, color, data }]
+    let calPoints = [];
+
+    const left = el("div", "pai-left");
+    const card = el("div", "pai-card");
+    card.style.cssText = "display:flex;flex-direction:column;gap:8px;overflow-y:auto;";
+
+    const hdr = el("div", "pai-row");
+    hdr.style.justifyContent = "space-between";
+    hdr.appendChild(el("div", "pai-title", "CELL LENGTH LAB"));
+    const calBadge = el("span", "pai-cal-badge", "Uncalibrated");
+    hdr.appendChild(calBadge);
+    card.appendChild(hdr);
+
+    const srcRow = el("div", "pai-row");
+    const fileIn = el("input");
+    fileIn.type = "file";
+    fileIn.accept = "image/*";
+    fileIn.style.display = "none";
+    const uploadBtn = el("button", "pai-btn", "UPLOAD SLIDE");
+    uploadBtn.type = "button";
+    uploadBtn.onclick = () => fileIn.click();
+    const snapBtn = el("button", "pai-btn", "GRAB LIVE SNAPSHOT");
+    snapBtn.type = "button";
+    srcRow.append(fileIn, uploadBtn, snapBtn);
+    card.appendChild(srcRow);
+
+    const magRow = el("div", "pai-row");
+    magRow.appendChild(el("span", "pai-sub", "LENS:"));
+    const magSel = el("select", "pai-edit");
+    magSel.style.cssText = "width:auto;margin-top:0;";
+    ["4x", "10x", "40x", "100x"].forEach((m) => {
+      const opt = el("option", "", m);
+      opt.value = m;
+      if (m === "40x") opt.selected = true;
+      magSel.appendChild(opt);
+    });
+    magRow.appendChild(magSel);
+    magRow.appendChild(el("span", "pai-sub", "CELL FIT:"));
+    const granSel = el("select", "pai-edit");
+    granSel.style.cssText = "flex:1;min-width:110px;margin-top:0;";
+    [
+      ["auto", "Auto (Single Cell)"],
+      ["tight", "Tight (Small Cell)"],
+      ["broad", "Broad (Whole Structure)"],
+    ].forEach(([val, lbl]) => {
+      const opt = el("option", "", lbl);
+      opt.value = val;
+      granSel.appendChild(opt);
+    });
+    magRow.appendChild(granSel);
+    card.appendChild(magRow);
+
+    const nameRow = el("div", "pai-row");
+    const nextNameIn = el("input", "pai-edit");
+    nextNameIn.type = "text";
+    nextNameIn.placeholder = "Optional name before click (e.g. Epidermal cell)...";
+    nextNameIn.style.cssText = "flex:1;margin-top:0;";
+    nameRow.appendChild(nextNameIn);
+    card.appendChild(nameRow);
+
+    const modeRow = el("div", "pai-row");
+    const btnMeasure = el("button", "pai-btn blue", "Click Cell to Measure");
+    btnMeasure.type = "button";
+    btnMeasure.style.flex = "1";
+    const btnCal = el("button", "pai-btn", "Calibrate Lens");
+    btnCal.type = "button";
+    const undoBtn = el("button", "pai-btn", "UNDO");
+    undoBtn.type = "button";
+    const resetBtn = el("button", "pai-btn", "CLEAR");
+    resetBtn.type = "button";
+    modeRow.append(btnMeasure, btnCal, undoBtn, resetBtn);
+    card.appendChild(modeRow);
+
+    const calRow = el("div", "pai-row");
+    calRow.style.display = "none";
+    calRow.appendChild(el("span", "pai-sub", "KNOWN DISTANCE (μm):"));
+    const calUmIn = el("input", "pai-edit");
+    calUmIn.type = "number";
+    calUmIn.min = "1";
+    calUmIn.step = "any";
+    calUmIn.value = "100";
+    calUmIn.style.cssText = "width:90px;margin-top:0;";
+    calRow.appendChild(calUmIn);
+    card.appendChild(calRow);
+
+    const status = el("div", "pai-note", "Load a slide, then click directly inside any cell to measure its length.");
+    card.appendChild(status);
+
+    const listWrap = el("div");
+    listWrap.style.cssText = "display:none;flex-direction:column;gap:6px;border-top:2px solid #000;padding-top:8px;";
+    const listTitle = el("div", "pai-sub", "MEASURED CELLS (RENAME ANY CELL BELOW)");
+    const cellList = el("div");
+    cellList.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    const logBtn = el("button", "pai-btn green", "+ Save Measurements & Slide to Report →");
+    logBtn.type = "button";
+    listWrap.append(listTitle, cellList, logBtn);
+    card.appendChild(listWrap);
+    left.appendChild(card);
+
+    const right = el("div", "pai-right");
+    const stage = el("div", "pai-sketch-stage");
+    const slideImg = el("img");
+    slideImg.alt = "Slide for cell length measurement";
+    const overlayCanvas = el("canvas", "pai-sketch-canvas");
+    const placeholder = el("div", "pai-note", "Upload, capture, or pick a saved slide below.");
+    stage.append(slideImg, overlayCanvas, placeholder);
+    right.appendChild(stage);
+
+    const updateCalBadge = () => {
+      const mag = magSel.value;
+      const info = calibrationMap[mag];
+      if (info && info.calibrated) {
+        calBadge.className = "pai-cal-badge ok";
+        calBadge.textContent = "Calibrated (" + info.um_per_px + " μm/px)";
+      } else {
+        calBadge.className = "pai-cal-badge";
+        calBadge.textContent = "Uncalibrated (" + mag + ")";
+      }
+    };
+    const refreshCal = async () => {
+      try {
+        const r = await jetson("/api/calibration", { signal: timeoutSignal(6000) });
+        calibrationMap = await r.json();
+        updateCalBadge();
+      } catch (_) {}
+    };
+    magSel.onchange = updateCalBadge;
+    refreshCal();
+
+    const formatMetrics = (d) => {
+      if (d.calibrated && d.micrometers) {
+        const m = d.micrometers;
+        return "Length: " + m.length_um + " μm  |  Width: " + m.width_um + " μm  |  Area: " + m.area_um2 + " μm²";
+      }
+      const p = d.pixels;
+      return "Length: " + p.length_px + " px  |  Width: " + p.width_px + " px  |  Area: " + p.area_px + " px²";
+    };
+
+    const getImgBox = (rect) => {
+      const nw = slideImg.naturalWidth || rect.width;
+      const nh = slideImg.naturalHeight || rect.height;
+      const sc = Math.min(rect.width / nw, rect.height / nh);
+      const w = nw * sc;
+      const h = nh * sc;
+      return { x: (rect.width - w) / 2, y: (rect.height - h) / 2, w, h };
+    };
+
+    const drawMeasurementsOnCtx = (ctx, ox, oy, dw, dh) => {
+      measuredCells.forEach((entry) => {
+        const cell = entry.data;
+        if (!cell || !cell.contour_norm || !cell.contour_norm.length) return;
+        ctx.save();
+        ctx.beginPath();
+        cell.contour_norm.forEach(([x, y], i) => {
+          const px = ox + x * dw, py = oy + y * dh;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.fillStyle = entry.color + "33";
+        ctx.fill();
+        ctx.lineWidth = Math.max(2, dw * 0.004);
+        ctx.strokeStyle = entry.color;
+        ctx.stroke();
+
+        const [p1, p2] = cell.caliper_norm;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ox + p1[0] * dw, oy + p1[1] * dh);
+        ctx.lineTo(ox + p2[0] * dw, oy + p2[1] * dh);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const [cx, cy] = cell.centroid_norm;
+        const txt = cell.calibrated
+          ? entry.name + ": " + cell.micrometers.length_um + " μm"
+          : entry.name + ": " + cell.pixels.length_px + " px";
+        const fontSize = Math.max(11, Math.round(dw * 0.024));
+        ctx.font = "bold " + fontSize + "px sans-serif";
+        const tw = ctx.measureText(txt).width;
+        const bx = Math.min(ox + dw - tw - 10, Math.max(ox + 4, ox + cx * dw - tw / 2));
+        const by = Math.max(oy + fontSize + 6, oy + cy * dh - 14);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+        ctx.fillRect(bx - 4, by - fontSize, tw + 8, fontSize + 5);
+        ctx.fillStyle = "#fff";
+        ctx.fillText(txt, bx, by - 1);
+        ctx.restore();
+      });
+
+      if (calPoints.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "#facc15";
+        ctx.fillStyle = "#facc15";
+        ctx.lineWidth = 2.5;
+        calPoints.forEach(({ nx, ny }) => {
+          ctx.beginPath();
+          ctx.arc(ox + nx * dw, oy + ny * dh, 5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        if (calPoints.length === 2) {
+          ctx.beginPath();
+          ctx.moveTo(ox + calPoints[0].nx * dw, oy + calPoints[0].ny * dh);
+          ctx.lineTo(ox + calPoints[1].nx * dw, oy + calPoints[1].ny * dh);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const active = measuredCells.length ? measuredCells[measuredCells.length - 1].data : null;
+      if (active && active.calibrated && active.um_per_px) {
+        const imgW = active.image_size[0];
+        const choices = [10, 20, 50, 100, 200, 500];
+        const desiredPx = imgW * 0.18;
+        const barUm = choices.reduce((prev, curr) =>
+          Math.abs(curr / active.um_per_px - desiredPx) < Math.abs(prev / active.um_per_px - desiredPx) ? curr : prev
+        );
+        const barDrawW = (barUm / active.um_per_px) * (dw / imgW);
+        const bx = ox + dw - barDrawW - 14;
+        const by = oy + dh - 14;
+        ctx.fillStyle = "rgba(15, 23, 42, 0.80)";
+        ctx.fillRect(bx - 6, by - 20, barDrawW + 12, 26);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bx, by - 4, barDrawW, 4);
+        ctx.font = "bold 11px sans-serif";
+        ctx.fillText(barUm + " μm", bx, by - 8);
+      }
+    };
+
+    const redrawOverlay = () => {
+      if (slideImg.style.display === "none") return;
+      const rect = overlayCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      overlayCanvas.width = rect.width;
+      overlayCanvas.height = rect.height;
+      const ctx = overlayCanvas.getContext("2d");
+      ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      const box = getImgBox(rect);
+      drawMeasurementsOnCtx(ctx, box.x, box.y, box.w, box.h);
+    };
+
+    const renderList = () => {
+      cellList.replaceChildren();
+      if (!measuredCells.length) {
+        listWrap.style.display = "none";
+        return;
+      }
+      listWrap.style.display = "flex";
+      measuredCells.forEach((entry) => {
+        const box = el("div");
+        box.style.cssText = "border:2px solid #000;padding:6px;background:var(--nb-bg);display:flex;flex-direction:column;gap:4px;";
+        const top = el("div", "pai-row");
+        top.style.gap = "6px";
+        const dot = el("span", "", "●");
+        dot.style.color = entry.color;
+        const nameIn = el("input", "pai-edit");
+        nameIn.type = "text";
+        nameIn.value = entry.name;
+        nameIn.style.cssText = "flex:1;margin-top:0;font-weight:700;";
+        nameIn.oninput = () => {
+          entry.name = nameIn.value.trim() || ("Cell " + entry.id);
+          redrawOverlay();
+        };
+        const del = el("button", "pai-btn", "×");
+        del.type = "button";
+        del.style.cssText = "padding:4px 8px;";
+        del.onclick = () => {
+          measuredCells = measuredCells.filter((x) => x !== entry);
+          renderList();
+          redrawOverlay();
+        };
+        top.append(dot, nameIn, del);
+        const metrics = el("div", "pai-note", formatMetrics(entry.data));
+        box.append(top, metrics);
+        cellList.appendChild(box);
+      });
+    };
+
+    const setMode = (m) => {
+      canvasMode = m;
+      calPoints = [];
+      btnMeasure.className = "pai-btn" + (m === "measure" ? " blue" : "");
+      btnCal.className = "pai-btn" + (m === "calibrate" ? " blue" : "");
+      calRow.style.display = m === "calibrate" ? "flex" : "none";
+      status.textContent = m === "measure"
+        ? "Click directly inside any cell on the slide to measure its actual length."
+        : "Calibration (" + magSel.value + "): Enter known μm above, then click Tick 1 and Tick 2.";
+      redrawOverlay();
+    };
+    btnMeasure.onclick = () => setMode("measure");
+    btnCal.onclick = () => setMode("calibrate");
+    undoBtn.onclick = () => {
+      if (calPoints.length) calPoints.pop();
+      else measuredCells.pop();
+      renderList();
+      redrawOverlay();
+    };
+    resetBtn.onclick = () => {
+      measuredCells = [];
+      calPoints = [];
+      renderList();
+      redrawOverlay();
+      status.textContent = "Measurements cleared.";
+    };
+
+    const setSource = (blob, msgText) => {
+      if (sourceUrl) {
+        URL.revokeObjectURL(sourceUrl);
+        sourceUrl = "";
+      }
+      sourceBlob = blob;
+      sourceUrl = URL.createObjectURL(blob);
+      slideImg.onload = () => redrawOverlay();
+      slideImg.src = sourceUrl;
+      slideImg.style.display = "block";
+      overlayCanvas.style.display = "block";
+      placeholder.style.display = "none";
+      measuredCells = [];
+      calPoints = [];
+      renderList();
+      status.textContent = msgText;
+      requestAnimationFrame(() => redrawOverlay());
+    };
+
+    fileIn.onchange = () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      setSource(f, "Slide loaded — click directly inside any cell to measure its length.");
+      fileIn.value = "";
+    };
+    snapBtn.onclick = async () => {
+      snapBtn.disabled = true;
+      status.textContent = "Grabbing live microscope snapshot...";
+      try {
+        const r = await fetch(OF_API + "/camera/snapshot", { cache: "no-store" });
+        await ensure(r);
+        setSource(await r.blob(), "Live snapshot loaded — click directly inside any cell to measure its length.");
+      } catch (e) { status.textContent = friendly(e); }
+      snapBtn.disabled = false;
+    };
+
+    overlayCanvas.onclick = async (e) => {
+      if (!sourceBlob) return;
+      const rect = overlayCanvas.getBoundingClientRect();
+      const box = getImgBox(rect);
+      if (!box.w || !box.h) return;
+      const nx = (e.clientX - rect.left - box.x) / box.w;
+      const ny = (e.clientY - rect.top - box.y) / box.h;
+      if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+
+      if (canvasMode === "calibrate") {
+        calPoints.push({ nx, ny });
+        redrawOverlay();
+        if (calPoints.length === 1) {
+          status.textContent = "Tick 1 marked. Now click Tick 2 on the stage micrometer.";
+          return;
+        }
+        const knownUm = parseFloat(calUmIn.value);
+        if (!knownUm || knownUm <= 0) {
+          calPoints = [];
+          redrawOverlay();
+          status.textContent = "Enter a valid positive μm distance first.";
+          return;
+        }
+        const fd = new FormData();
+        fd.append("magnification", magSel.value);
+        fd.append("nx1", calPoints[0].nx);
+        fd.append("ny1", calPoints[0].ny);
+        fd.append("nx2", calPoints[1].nx);
+        fd.append("ny2", calPoints[1].ny);
+        fd.append("known_um", knownUm);
+        fd.append("image", sourceBlob, "calibration.jpg");
+        try {
+          const r = await jetson("/api/calibrate-lens", { method: "POST", body: fd, signal: timeoutSignal(30000) });
+          const d = await r.json();
+          await refreshCal();
+          status.textContent = "Saved " + magSel.value + " calibration: " + d.calibration.um_per_px + " μm/px.";
+          setMode("measure");
+        } catch (err) {
+          status.textContent = friendly(err);
+          calPoints = [];
+          redrawOverlay();
+        }
+        return;
+      }
+
+      status.textContent = "Tracing cell boundary with SAM 2...";
+      const fd = new FormData();
+      fd.append("nx", nx);
+      fd.append("ny", ny);
+      fd.append("magnification", magSel.value);
+      fd.append("granularity", granSel.value);
+      fd.append("image", sourceBlob, "slide.jpg");
+      try {
+        const r = await jetson("/api/measure-cell", { method: "POST", body: fd, signal: timeoutSignal(120000) });
+        const d = await r.json();
+        const idx = measuredCells.length + 1;
+        const customName = nextNameIn.value.trim();
+        const labelName = customName || ("Cell " + idx);
+        nextNameIn.value = "";
+        measuredCells.push({
+          id: idx,
+          name: labelName,
+          color: PALETTE[(idx - 1) % PALETTE.length],
+          data: d,
+        });
+        renderList();
+        redrawOverlay();
+        status.textContent = labelName + ": " + formatMetrics(d);
+      } catch (err) {
+        status.textContent = friendly(err);
+      }
+    };
+    window.addEventListener("resize", redrawOverlay);
+
+    logBtn.onclick = () => {
+      if (!measuredCells.length) return;
+      const mag = magSel.value;
+      const lines = ["Measured Cell Lengths (" + mag + "):"];
+      measuredCells.forEach((entry) => {
+        lines.push("- " + entry.name + ": " + formatMetrics(entry.data));
+      });
+
+      const off = el("canvas");
+      off.width = slideImg.naturalWidth;
+      off.height = slideImg.naturalHeight;
+      const ctx = off.getContext("2d");
+      ctx.drawImage(slideImg, 0, 0);
+      drawMeasurementsOnCtx(ctx, 0, 0, off.width, off.height);
+      const dataUrl = off.toDataURL("image/jpeg", 0.92);
+      state.lastImageB64 = dataUrl.split(",")[1] || "";
+
+      buildReport();
+      const obsField = document.querySelector('#report-tab-content [data-report="observation"]');
+      if (obsField) {
+        const cur = obsField.value.trim();
+        obsField.value = cur ? cur + "\n\n" + lines.join("\n") : lines.join("\n");
+      }
+      const repPreview = document.querySelector('#report-tab-content img[alt="Report reference image"]');
+      if (repPreview) repPreview.src = dataUrl;
+      const rail = document.getElementById("switcher-left");
+      if (rail) showTab(rail, "report-tab-icon");
+    };
+
+    right.appendChild(galleryCard(false, async (item, url) => {
+      try {
+        const r = await fetch(url);
+        await ensure(r);
+        setSource(await r.blob(), "Saved slide loaded — click directly inside any cell to measure its length.");
+      } catch (e) { status.textContent = friendly(e); }
+    }));
+    ui.body.append(left, right);
+  }
+
   // --------------------------------------------------------------- report tab
   function buildReport() {
     if (document.getElementById("report-tab-content")) return;
@@ -1698,12 +2184,44 @@
 
     const hintRow = el("div", "pai-row");
     hintRow.style.justifyContent = "space-between";
-    hintRow.appendChild(el("span", "pai-note", "Click any cell on the diagram to add a pointer label."));
-    const clearBtn = el("button", "pai-btn", "CLEAR LABELS");
-    clearBtn.type = "button";
-    clearBtn.style.cssText = "padding:4px 7px;font-size:10px;";
-    hintRow.appendChild(clearBtn);
+    hintRow.appendChild(el("span", "pai-note", "Click any cell on the diagram, type a label, and press Enter (or type first, then click)."));
     toolsWrap.appendChild(hintRow);
+
+    const lblRow = el("div", "pai-row");
+    lblRow.style.gap = "5px";
+    const lblInput = el("input", "pai-edit");
+    lblInput.type = "text";
+    lblInput.placeholder = "Label (e.g. Xylem, Phloem)...";
+    lblInput.style.cssText = "flex:1;min-width:110px;margin-top:0;";
+    const addLblBtn = el("button", "pai-btn blue", "ADD");
+    addLblBtn.type = "button";
+    addLblBtn.style.cssText = "padding:6px 8px;font-size:10px;";
+    const undoBtn = el("button", "pai-btn", "UNDO");
+    undoBtn.type = "button";
+    undoBtn.style.cssText = "padding:6px 8px;font-size:10px;";
+    const clearBtn = el("button", "pai-btn", "CLEAR");
+    clearBtn.type = "button";
+    clearBtn.style.cssText = "padding:6px 8px;font-size:10px;";
+    lblRow.append(lblInput, addLblBtn, undoBtn, clearBtn);
+    toolsWrap.appendChild(lblRow);
+
+    const lblChips = el("div", "pai-chips");
+    lblChips.style.marginTop = "2px";
+    ["Xylem", "Phloem", "Cortex", "Epidermis", "Endodermis", "Nucleus"].forEach((term) => {
+      const ch = el("button", "pai-chip", term);
+      ch.type = "button";
+      ch.style.cssText = "padding:3px 6px;font-size:10px;";
+      ch.onclick = () => {
+        lblInput.value = term;
+        if (pendingPoint) commitPendingLabel();
+        else {
+          lblInput.focus();
+          status.textContent = "Now click on the diagram where '" + term + "' is located.";
+        }
+      };
+      lblChips.appendChild(ch);
+    });
+    toolsWrap.appendChild(lblChips);
 
     const attachBtn = el("button", "pai-btn green", "Attach Diagram to Report PDF →");
     attachBtn.type = "button";
@@ -1725,18 +2243,39 @@
     stage.append(realImg, diagImg, labelCanvas, placeholder);
     right.appendChild(stage);
 
+    let pendingPoint = null;
+
+    const getImageBox = (rect) => {
+      const nw = diagImg.naturalWidth || realImg.naturalWidth || rect.width;
+      const nh = diagImg.naturalHeight || realImg.naturalHeight || rect.height;
+      const scale = Math.min(rect.width / nw, rect.height / nh);
+      const w = nw * scale;
+      const h = nh * scale;
+      return { x: (rect.width - w) / 2, y: (rect.height - h) / 2, w, h };
+    };
+
     const drawLabelsOnContext = (ctx, w, h) => {
-      ctx.lineWidth = Math.max(2, w * 0.003);
+      const leaderW = Math.max(2, w * 0.003);
       const fontSize = Math.max(12, Math.round(w * 0.028));
       ctx.font = "bold " + fontSize + "px sans-serif";
       pointerLabels.forEach(({ nx, ny, text }) => {
         const px = nx * w;
         const py = ny * h;
-        const goRight = nx >= 0.5;
-        const lx = goRight ? Math.min(w - 90, px + w * 0.14) : Math.max(12, px - w * 0.14);
-        const ly = ny < 0.2 ? py + h * 0.1 : py - h * 0.08;
+        const goRight = nx < 0.5 ? false : true;
+        const padX = 6, padY = 4;
+        const textW = ctx.measureText(text).width;
+        const boxW = textW + padX * 2;
+        const boxH = fontSize + padY * 2;
+
+        const rawLx = goRight ? px + w * 0.14 : px - w * 0.14;
+        const rawLy = ny < 0.2 ? py + h * 0.1 : py - h * 0.08;
+        const boxX = Math.max(4, Math.min(w - boxW - 4, goRight ? rawLx : rawLx - boxW));
+        const boxY = Math.max(4, Math.min(h - boxH - 4, rawLy - boxH / 2));
+        const lx = goRight ? boxX : boxX + boxW;
+        const ly = boxY + boxH / 2;
 
         ctx.strokeStyle = "#dc2626";
+        ctx.lineWidth = leaderW;
         ctx.beginPath();
         ctx.moveTo(px, py);
         ctx.lineTo(lx, ly);
@@ -1744,21 +2283,17 @@
 
         ctx.fillStyle = "#dc2626";
         ctx.beginPath();
-        ctx.arc(px, py, Math.max(3, w * 0.006), 0, Math.PI * 2);
+        ctx.arc(px, py, Math.max(3.5, w * 0.007), 0, Math.PI * 2);
         ctx.fill();
 
-        const padX = 6, padY = 4;
-        const textW = ctx.measureText(text).width;
-        const boxX = goRight ? lx : lx - textW - padX * 2;
-        const boxY = ly - fontSize / 2 - padY;
-        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
         ctx.strokeStyle = "#0f172a";
         ctx.lineWidth = 1.5;
-        ctx.fillRect(boxX, boxY, textW + padX * 2, fontSize + padY * 2);
-        ctx.strokeRect(boxX, boxY, textW + padX * 2, fontSize + padY * 2);
+        ctx.fillRect(boxX, boxY, boxW, boxH);
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
         ctx.fillStyle = "#0f172a";
         ctx.textBaseline = "middle";
-        ctx.fillText(text, boxX + padX, ly + 1);
+        ctx.fillText(text, boxX + padX, ly + 0.5);
       });
     };
 
@@ -1769,7 +2304,34 @@
       labelCanvas.height = rect.height;
       const ctx = labelCanvas.getContext("2d");
       ctx.clearRect(0, 0, labelCanvas.width, labelCanvas.height);
-      drawLabelsOnContext(ctx, labelCanvas.width, labelCanvas.height);
+      const box = getImageBox(rect);
+      ctx.save();
+      ctx.translate(box.x, box.y);
+      drawLabelsOnContext(ctx, box.w, box.h);
+      if (pendingPoint) {
+        const tx = pendingPoint.nx * box.w;
+        const ty = pendingPoint.ny * box.h;
+        ctx.strokeStyle = "#2563eb";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = "#2563eb";
+        ctx.beginPath();
+        ctx.arc(tx, ty, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    const commitPendingLabel = () => {
+      const text = lblInput.value.trim();
+      if (!pendingPoint || !text) return;
+      pointerLabels.push({ nx: pendingPoint.nx, ny: pendingPoint.ny, text });
+      pendingPoint = null;
+      lblInput.value = "";
+      redrawCanvas();
+      status.textContent = "Added label '" + text + "' (" + pointerLabels.length + " total).";
     };
 
     const setSourceBlob = (blob, labelText) => {
@@ -1840,6 +2402,8 @@
           color: data.color_data_url,
         };
         pointerLabels = [];
+        pendingPoint = null;
+        diagImg.onload = () => redrawCanvas();
         realImg.src = diagramLayers.real;
         realImg.style.display = "block";
         setStyle("sketch");
@@ -1849,7 +2413,7 @@
         toolsWrap.style.display = "flex";
         opacitySlider.value = "100";
         diagImg.style.opacity = "1";
-        diagImg.onload = () => redrawCanvas();
+        requestAnimationFrame(() => redrawCanvas());
         status.textContent = "Ready in " + (data.elapsed_sec || "?") + "s (" + (data.region_count || 0) + " regions). Drag slider or click to label.";
       } catch (e) {
         status.textContent = friendly(e);
@@ -1863,20 +2427,53 @@
     };
     sketchChip.onclick = () => setStyle("sketch");
     colorChip.onclick = () => setStyle("color");
+    addLblBtn.onclick = () => {
+      if (!pendingPoint) {
+        status.textContent = "Click on the diagram first to pick where the pointer should point.";
+        return;
+      }
+      if (!lblInput.value.trim()) {
+        lblInput.focus();
+        status.textContent = "Type a label name, then press Enter or ADD.";
+        return;
+      }
+      commitPendingLabel();
+    };
+    lblInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addLblBtn.click();
+      }
+    });
+    undoBtn.onclick = () => {
+      if (pendingPoint) pendingPoint = null;
+      else pointerLabels.pop();
+      redrawCanvas();
+      status.textContent = pointerLabels.length + " label(s) on diagram.";
+    };
     clearBtn.onclick = () => {
       pointerLabels = [];
+      pendingPoint = null;
       redrawCanvas();
+      status.textContent = "Labels cleared.";
     };
     labelCanvas.onclick = (e) => {
       if (!diagramLayers.sketch) return;
       const rect = labelCanvas.getBoundingClientRect();
-      const nx = (e.clientX - rect.left) / rect.width;
-      const ny = (e.clientY - rect.top) / rect.height;
-      const text = prompt("Enter biological label (e.g., Xylem, Phloem, Nucleus):");
-      if (!text || !text.trim()) return;
-      pointerLabels.push({ nx, ny, text: text.trim() });
-      redrawCanvas();
+      const box = getImageBox(rect);
+      if (!box.w || !box.h) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left - box.x) / box.w));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top - box.y) / box.h));
+      pendingPoint = { nx, ny };
+      if (lblInput.value.trim()) {
+        commitPendingLabel();
+      } else {
+        redrawCanvas();
+        lblInput.focus();
+        status.textContent = "Target placed — type label & press Enter (or click a quick chip).";
+      }
     };
+    window.addEventListener("resize", redrawCanvas);
 
     attachBtn.onclick = () => {
       const srcUrl = activeStyle === "sketch" ? diagramLayers.sketch : diagramLayers.color;
@@ -1908,6 +2505,472 @@
         const r = await fetch(url);
         await ensure(r);
         setSourceBlob(await r.blob(), "Saved slide loaded - click Generate Sketch Diagram (SAM 2).");
+      } catch (e) { status.textContent = friendly(e); }
+    }));
+    ui.body.append(left, right);
+  }
+
+  // --------------------------------------------------- measure (SAM 2 length lab)
+  function buildMeasure() {
+    if (document.getElementById("measure-tab-content")) return;
+    const ui = contentPanel("measure-tab-content", "Measure", "CLICK ANY CELL  ->  MEASURE LENGTH  ->  SAVE");
+    if (!ui) return;
+    installPress(ui.panel);
+
+    const PALETTE = ["#ea580c", "#0284c7", "#16a34a", "#9333ea", "#db2777", "#d97706"];
+    let sourceBlob = null;
+    let sourceUrl = "";
+    let canvasMode = "measure"; // "measure" | "calibrate"
+    let calibrationMap = {};
+    let measuredCells = []; // [{ id, name, color, data }]
+    let calPoints = [];
+
+    const left = el("div", "pai-left");
+    const card = el("div", "pai-card");
+    card.style.cssText = "display:flex;flex-direction:column;gap:8px;overflow-y:auto;";
+
+    const hdr = el("div", "pai-row");
+    hdr.style.justifyContent = "space-between";
+    hdr.appendChild(el("div", "pai-title", "CELL LENGTH LAB"));
+    const calBadge = el("span", "pai-cal-badge", "Uncalibrated");
+    hdr.appendChild(calBadge);
+    card.appendChild(hdr);
+
+    const srcRow = el("div", "pai-row");
+    const fileIn = el("input");
+    fileIn.type = "file";
+    fileIn.accept = "image/*";
+    fileIn.style.display = "none";
+    const uploadBtn = el("button", "pai-btn", "UPLOAD SLIDE");
+    uploadBtn.type = "button";
+    uploadBtn.onclick = () => fileIn.click();
+    const snapBtn = el("button", "pai-btn", "GRAB LIVE SNAPSHOT");
+    snapBtn.type = "button";
+    srcRow.append(fileIn, uploadBtn, snapBtn);
+    card.appendChild(srcRow);
+
+    const magRow = el("div", "pai-row");
+    magRow.appendChild(el("span", "pai-sub", "LENS:"));
+    const magSel = el("select", "pai-edit");
+    magSel.style.cssText = "width:auto;margin-top:0;";
+    ["4x", "10x", "40x", "100x"].forEach((m) => {
+      const opt = el("option", "", m);
+      opt.value = m;
+      if (m === "40x") opt.selected = true;
+      magSel.appendChild(opt);
+    });
+    magRow.appendChild(magSel);
+    magRow.appendChild(el("span", "pai-sub", "CELL FIT:"));
+    const granSel = el("select", "pai-edit");
+    granSel.style.cssText = "flex:1;min-width:110px;margin-top:0;";
+    [
+      ["auto", "Auto (Single Cell)"],
+      ["tight", "Tight (Small Cell)"],
+      ["broad", "Broad (Whole Structure)"],
+    ].forEach(([val, lbl]) => {
+      const opt = el("option", "", lbl);
+      opt.value = val;
+      granSel.appendChild(opt);
+    });
+    magRow.appendChild(granSel);
+    card.appendChild(magRow);
+
+    const nameRow = el("div", "pai-row");
+    const nextNameIn = el("input", "pai-edit");
+    nextNameIn.type = "text";
+    nextNameIn.placeholder = "Optional name before click (e.g. Epidermal cell)...";
+    nextNameIn.style.cssText = "flex:1;margin-top:0;";
+    nameRow.appendChild(nextNameIn);
+    card.appendChild(nameRow);
+
+    const modeRow = el("div", "pai-row");
+    const btnMeasure = el("button", "pai-btn blue", "Click Cell to Measure");
+    btnMeasure.type = "button";
+    btnMeasure.style.flex = "1";
+    const btnCal = el("button", "pai-btn", "Calibrate Lens");
+    btnCal.type = "button";
+    const undoBtn = el("button", "pai-btn", "UNDO");
+    undoBtn.type = "button";
+    const resetBtn = el("button", "pai-btn", "CLEAR");
+    resetBtn.type = "button";
+    modeRow.append(btnMeasure, btnCal, undoBtn, resetBtn);
+    card.appendChild(modeRow);
+
+    const calRow = el("div", "pai-row");
+    calRow.style.display = "none";
+    calRow.appendChild(el("span", "pai-sub", "KNOWN DISTANCE (μm):"));
+    const calUmIn = el("input", "pai-edit");
+    calUmIn.type = "number";
+    calUmIn.min = "1";
+    calUmIn.step = "any";
+    calUmIn.value = "100";
+    calUmIn.style.cssText = "width:90px;margin-top:0;";
+    calRow.appendChild(calUmIn);
+    card.appendChild(calRow);
+
+    const status = el("div", "pai-note", "Load a slide, then click directly inside any cell to measure its length.");
+    card.appendChild(status);
+
+    const listWrap = el("div");
+    listWrap.style.cssText = "display:none;flex-direction:column;gap:6px;border-top:2px solid #000;padding-top:8px;";
+    const listTitle = el("div", "pai-sub", "MEASURED CELLS (RENAME ANY CELL BELOW)");
+    const cellList = el("div");
+    cellList.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    const logBtn = el("button", "pai-btn green", "+ Save Measurements & Slide to Report →");
+    logBtn.type = "button";
+    listWrap.append(listTitle, cellList, logBtn);
+    card.appendChild(listWrap);
+    left.appendChild(card);
+
+    const right = el("div", "pai-right");
+    const stage = el("div", "pai-sketch-stage");
+    const slideImg = el("img");
+    slideImg.alt = "Slide for cell length measurement";
+    const overlayCanvas = el("canvas", "pai-sketch-canvas");
+    const placeholder = el("div", "pai-note", "Upload, capture, or pick a saved slide below.");
+    stage.append(slideImg, overlayCanvas, placeholder);
+    right.appendChild(stage);
+
+    const updateCalBadge = () => {
+      const mag = magSel.value;
+      const info = calibrationMap[mag];
+      if (info && info.calibrated) {
+        calBadge.className = "pai-cal-badge ok";
+        calBadge.textContent = "Calibrated (" + info.um_per_px + " μm/px)";
+      } else {
+        calBadge.className = "pai-cal-badge";
+        calBadge.textContent = "Uncalibrated (" + mag + ")";
+      }
+    };
+    const refreshCal = async () => {
+      try {
+        const r = await jetson("/api/calibration", { signal: timeoutSignal(6000) });
+        calibrationMap = await r.json();
+        updateCalBadge();
+      } catch (_) {}
+    };
+    magSel.onchange = updateCalBadge;
+    refreshCal();
+
+    const formatMetrics = (d) => {
+      if (d.calibrated && d.micrometers) {
+        const m = d.micrometers;
+        return "Length: " + m.length_um + " μm  |  Width: " + m.width_um + " μm  |  Area: " + m.area_um2 + " μm²";
+      }
+      const p = d.pixels;
+      return "Length: " + p.length_px + " px  |  Width: " + p.width_px + " px  |  Area: " + p.area_px + " px²";
+    };
+
+    const getImgBox = (rect) => {
+      const nw = slideImg.naturalWidth || rect.width;
+      const nh = slideImg.naturalHeight || rect.height;
+      const sc = Math.min(rect.width / nw, rect.height / nh);
+      const w = nw * sc;
+      const h = nh * sc;
+      return { x: (rect.width - w) / 2, y: (rect.height - h) / 2, w, h };
+    };
+
+    const drawMeasurementsOnCtx = (ctx, ox, oy, dw, dh) => {
+      measuredCells.forEach((entry) => {
+        const cell = entry.data;
+        if (!cell || !cell.contour_norm || !cell.contour_norm.length) return;
+        ctx.save();
+        ctx.beginPath();
+        cell.contour_norm.forEach(([x, y], i) => {
+          const px = ox + x * dw, py = oy + y * dh;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.fillStyle = entry.color + "33";
+        ctx.fill();
+        ctx.lineWidth = Math.max(2, dw * 0.004);
+        ctx.strokeStyle = entry.color;
+        ctx.stroke();
+
+        const [p1, p2] = cell.caliper_norm;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ox + p1[0] * dw, oy + p1[1] * dh);
+        ctx.lineTo(ox + p2[0] * dw, oy + p2[1] * dh);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const [cx, cy] = cell.centroid_norm;
+        const txt = cell.calibrated
+          ? entry.name + ": " + cell.micrometers.length_um + " μm"
+          : entry.name + ": " + cell.pixels.length_px + " px";
+        const fontSize = Math.max(11, Math.round(dw * 0.024));
+        ctx.font = "bold " + fontSize + "px sans-serif";
+        const tw = ctx.measureText(txt).width;
+        const bx = Math.min(ox + dw - tw - 10, Math.max(ox + 4, ox + cx * dw - tw / 2));
+        const by = Math.max(oy + fontSize + 6, oy + cy * dh - 14);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+        ctx.fillRect(bx - 4, by - fontSize, tw + 8, fontSize + 5);
+        ctx.fillStyle = "#fff";
+        ctx.fillText(txt, bx, by - 1);
+        ctx.restore();
+      });
+
+      if (calPoints.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "#facc15";
+        ctx.fillStyle = "#facc15";
+        ctx.lineWidth = 2.5;
+        calPoints.forEach(({ nx, ny }) => {
+          ctx.beginPath();
+          ctx.arc(ox + nx * dw, oy + ny * dh, 5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        if (calPoints.length === 2) {
+          ctx.beginPath();
+          ctx.moveTo(ox + calPoints[0].nx * dw, oy + calPoints[0].ny * dh);
+          ctx.lineTo(ox + calPoints[1].nx * dw, oy + calPoints[1].ny * dh);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const active = measuredCells.length ? measuredCells[measuredCells.length - 1].data : null;
+      if (active && active.calibrated && active.um_per_px) {
+        const imgW = active.image_size[0];
+        const choices = [10, 20, 50, 100, 200, 500];
+        const desiredPx = imgW * 0.18;
+        const barUm = choices.reduce((prev, curr) =>
+          Math.abs(curr / active.um_per_px - desiredPx) < Math.abs(prev / active.um_per_px - desiredPx) ? curr : prev
+        );
+        const barDrawW = (barUm / active.um_per_px) * (dw / imgW);
+        const bx = ox + dw - barDrawW - 14;
+        const by = oy + dh - 14;
+        ctx.fillStyle = "rgba(15, 23, 42, 0.80)";
+        ctx.fillRect(bx - 6, by - 20, barDrawW + 12, 26);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bx, by - 4, barDrawW, 4);
+        ctx.font = "bold 11px sans-serif";
+        ctx.fillText(barUm + " μm", bx, by - 8);
+      }
+    };
+
+    const redrawOverlay = () => {
+      if (slideImg.style.display === "none") return;
+      const rect = overlayCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      overlayCanvas.width = rect.width;
+      overlayCanvas.height = rect.height;
+      const ctx = overlayCanvas.getContext("2d");
+      ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      const box = getImgBox(rect);
+      drawMeasurementsOnCtx(ctx, box.x, box.y, box.w, box.h);
+    };
+
+    const renderList = () => {
+      cellList.replaceChildren();
+      if (!measuredCells.length) {
+        listWrap.style.display = "none";
+        return;
+      }
+      listWrap.style.display = "flex";
+      measuredCells.forEach((entry) => {
+        const box = el("div");
+        box.style.cssText = "border:2px solid #000;padding:6px;background:var(--nb-bg);display:flex;flex-direction:column;gap:4px;";
+        const top = el("div", "pai-row");
+        top.style.gap = "6px";
+        const dot = el("span", "", "●");
+        dot.style.color = entry.color;
+        const nameIn = el("input", "pai-edit");
+        nameIn.type = "text";
+        nameIn.value = entry.name;
+        nameIn.style.cssText = "flex:1;margin-top:0;font-weight:700;";
+        nameIn.oninput = () => {
+          entry.name = nameIn.value.trim() || ("Cell " + entry.id);
+          redrawOverlay();
+        };
+        const del = el("button", "pai-btn", "×");
+        del.type = "button";
+        del.style.cssText = "padding:4px 8px;";
+        del.onclick = () => {
+          measuredCells = measuredCells.filter((x) => x !== entry);
+          renderList();
+          redrawOverlay();
+        };
+        top.append(dot, nameIn, del);
+        const metrics = el("div", "pai-note", formatMetrics(entry.data));
+        box.append(top, metrics);
+        cellList.appendChild(box);
+      });
+    };
+
+    const setMode = (m) => {
+      canvasMode = m;
+      calPoints = [];
+      btnMeasure.className = "pai-btn" + (m === "measure" ? " blue" : "");
+      btnCal.className = "pai-btn" + (m === "calibrate" ? " blue" : "");
+      calRow.style.display = m === "calibrate" ? "flex" : "none";
+      status.textContent = m === "measure"
+        ? "Click directly inside any cell on the slide to measure its actual length."
+        : "Calibration (" + magSel.value + "): Enter known μm above, then click Tick 1 and Tick 2.";
+      redrawOverlay();
+    };
+    btnMeasure.onclick = () => setMode("measure");
+    btnCal.onclick = () => setMode("calibrate");
+    undoBtn.onclick = () => {
+      if (calPoints.length) calPoints.pop();
+      else measuredCells.pop();
+      renderList();
+      redrawOverlay();
+    };
+    resetBtn.onclick = () => {
+      measuredCells = [];
+      calPoints = [];
+      renderList();
+      redrawOverlay();
+      status.textContent = "Measurements cleared.";
+    };
+
+    const setSource = (blob, msgText) => {
+      if (sourceUrl) {
+        URL.revokeObjectURL(sourceUrl);
+        sourceUrl = "";
+      }
+      sourceBlob = blob;
+      sourceUrl = URL.createObjectURL(blob);
+      slideImg.onload = () => redrawOverlay();
+      slideImg.src = sourceUrl;
+      slideImg.style.display = "block";
+      overlayCanvas.style.display = "block";
+      placeholder.style.display = "none";
+      measuredCells = [];
+      calPoints = [];
+      renderList();
+      status.textContent = msgText;
+      requestAnimationFrame(() => redrawOverlay());
+    };
+
+    fileIn.onchange = () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      setSource(f, "Slide loaded — click directly inside any cell to measure its length.");
+      fileIn.value = "";
+    };
+    snapBtn.onclick = async () => {
+      snapBtn.disabled = true;
+      status.textContent = "Grabbing live microscope snapshot...";
+      try {
+        const r = await fetch(OF_API + "/camera/snapshot", { cache: "no-store" });
+        await ensure(r);
+        setSource(await r.blob(), "Live snapshot loaded — click directly inside any cell to measure its length.");
+      } catch (e) { status.textContent = friendly(e); }
+      snapBtn.disabled = false;
+    };
+
+    overlayCanvas.onclick = async (e) => {
+      if (!sourceBlob) return;
+      const rect = overlayCanvas.getBoundingClientRect();
+      const box = getImgBox(rect);
+      if (!box.w || !box.h) return;
+      const nx = (e.clientX - rect.left - box.x) / box.w;
+      const ny = (e.clientY - rect.top - box.y) / box.h;
+      if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+
+      if (canvasMode === "calibrate") {
+        calPoints.push({ nx, ny });
+        redrawOverlay();
+        if (calPoints.length === 1) {
+          status.textContent = "Tick 1 marked. Now click Tick 2 on the stage micrometer.";
+          return;
+        }
+        const knownUm = parseFloat(calUmIn.value);
+        if (!knownUm || knownUm <= 0) {
+          calPoints = [];
+          redrawOverlay();
+          status.textContent = "Enter a valid positive μm distance first.";
+          return;
+        }
+        const fd = new FormData();
+        fd.append("magnification", magSel.value);
+        fd.append("nx1", calPoints[0].nx);
+        fd.append("ny1", calPoints[0].ny);
+        fd.append("nx2", calPoints[1].nx);
+        fd.append("ny2", calPoints[1].ny);
+        fd.append("known_um", knownUm);
+        fd.append("image", sourceBlob, "calibration.jpg");
+        try {
+          const r = await jetson("/api/calibrate-lens", { method: "POST", body: fd, signal: timeoutSignal(30000) });
+          const d = await r.json();
+          await refreshCal();
+          status.textContent = "Saved " + magSel.value + " calibration: " + d.calibration.um_per_px + " μm/px.";
+          setMode("measure");
+        } catch (err) {
+          status.textContent = friendly(err);
+          calPoints = [];
+          redrawOverlay();
+        }
+        return;
+      }
+
+      status.textContent = "Tracing cell boundary with SAM 2...";
+      const fd = new FormData();
+      fd.append("nx", nx);
+      fd.append("ny", ny);
+      fd.append("magnification", magSel.value);
+      fd.append("granularity", granSel.value);
+      fd.append("image", sourceBlob, "slide.jpg");
+      try {
+        const r = await jetson("/api/measure-cell", { method: "POST", body: fd, signal: timeoutSignal(120000) });
+        const d = await r.json();
+        const idx = measuredCells.length + 1;
+        const customName = nextNameIn.value.trim();
+        const labelName = customName || ("Cell " + idx);
+        nextNameIn.value = "";
+        measuredCells.push({
+          id: idx,
+          name: labelName,
+          color: PALETTE[(idx - 1) % PALETTE.length],
+          data: d,
+        });
+        renderList();
+        redrawOverlay();
+        status.textContent = labelName + ": " + formatMetrics(d);
+      } catch (err) {
+        status.textContent = friendly(err);
+      }
+    };
+    window.addEventListener("resize", redrawOverlay);
+
+    logBtn.onclick = () => {
+      if (!measuredCells.length) return;
+      const mag = magSel.value;
+      const lines = ["Measured Cell Lengths (" + mag + "):"];
+      measuredCells.forEach((entry) => {
+        lines.push("- " + entry.name + ": " + formatMetrics(entry.data));
+      });
+
+      const off = el("canvas");
+      off.width = slideImg.naturalWidth;
+      off.height = slideImg.naturalHeight;
+      const ctx = off.getContext("2d");
+      ctx.drawImage(slideImg, 0, 0);
+      drawMeasurementsOnCtx(ctx, 0, 0, off.width, off.height);
+      const dataUrl = off.toDataURL("image/jpeg", 0.92);
+      state.lastImageB64 = dataUrl.split(",")[1] || "";
+
+      buildReport();
+      const obsField = document.querySelector('#report-tab-content [data-report="observation"]');
+      if (obsField) {
+        const cur = obsField.value.trim();
+        obsField.value = cur ? cur + "\n\n" + lines.join("\n") : lines.join("\n");
+      }
+      const repPreview = document.querySelector('#report-tab-content img[alt="Report reference image"]');
+      if (repPreview) repPreview.src = dataUrl;
+      const rail = document.getElementById("switcher-left");
+      if (rail) showTab(rail, "report-tab-icon");
+    };
+
+    right.appendChild(galleryCard(false, async (item, url) => {
+      try {
+        const r = await fetch(url);
+        await ensure(r);
+        setSource(await r.blob(), "Saved slide loaded — click directly inside any cell to measure its length.");
       } catch (e) { status.textContent = friendly(e); }
     }));
     ui.body.append(left, right);

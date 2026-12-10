@@ -38,12 +38,26 @@ Both containers use `runtime: nvidia` and `restart: unless-stopped`.
 The model's port is **not** published to the host or internet — only the
 `api` container can reach it.
 
+Vision prompt `v3` is a single-turn 5-step protocol (kingdom check, five-region
+quadrant scan, 2-5 bounding boxes, in-turn self-correction, lab-report
+breakdown) in `api/ai.py`. Images are sent at native resolution up to
+`ASKAI_AI_IMAGE_SIDE` (default 2048) from `api/server.py`. Other runtime knobs:
+`ASKAI_TEMPERATURE` (default 0.1), `ASKAI_NUM_CTX` (default 8192),
+`ASKAI_FIRST_PASS_TOKENS` (default 900), `ASKAI_CRITIQUE` (default 0 - the
+second pass is optional because Step 4 is built in). Bump `PROMPT_VERSION` when
+the prompt changes so old cached answers are invalidated. A single answer needs
+roughly 60-120 s; the UI allows 300 s.
+
 The standalone Ask AI page is disabled (`ASKAI_SERVE_UI=0`): opening `/` returns 404.
-OpenFlexure's embedded themed tabs are the interface. Most tabs use the
-neon-pixel look with animated banners and click sparks; three are side-by-side
-style trials — **Ask AI** = Retro Fusion, **QR Share** = Bauhaus, **Control** =
-Neubrutalism — each with its own logo and buttons that visibly press in.
-**Report** and the remaining native tabs keep the pixel style.
+OpenFlexure's embedded tabs are the interface and they all share one
+Neubrutalist grammar: 3px black strokes, square corners, flat fills and hard
+offset shadows. Buttons are ghost on a cool light-grey base (no shadow at all); dark mode uses charcoal
+surfaces with mixed flat accents (yellow, coral, green, lavender, orange).
+Button shadows were removed everywhere for a pure press/spring feel, except the
+dark Control tab where buttons get a yellow hard shadow (pink on hover), and the
+dark-mode Position pane keeps the original pixel-art look. Only one rail tab can
+appear selected at a time. Live previews use a dotted black field. Confetti, CRT
+scanlines and the PIXEL PAL companion were removed.
 
 ## Starting the AI server
 

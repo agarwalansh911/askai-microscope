@@ -806,6 +806,7 @@
     { id: "report-tab-icon", content: "report-tab-content", button: "Report", icon: "description", after: "ask-ai-qr-tab-icon" },
     { id: "zap-sketch-tab-icon", content: "zap-sketch-tab-content", button: "ZapSketch", icon: "draw", after: "report-tab-icon" },
     { id: "measure-tab-icon", content: "measure-tab-content", button: "Measure", icon: "straighten", after: "zap-sketch-tab-icon" },
+    { id: "stain-tab-icon", content: "stain-tab-content", button: "Stain Lab", icon: "palette", after: "measure-tab-icon" },
   ];
 
   function contentPanel(id, title, subtitle) {
@@ -825,7 +826,8 @@
     const mark = id === "ask-ai-tab-content" ? "smart_toy"
       : id === "ask-ai-qr-tab-content" ? "qr_code"
       : id === "zap-sketch-tab-content" ? "draw"
-      : id === "measure-tab-content" ? "straighten" : "description";
+      : id === "measure-tab-content" ? "straighten"
+      : id === "stain-tab-content" ? "palette" : "description";
     head.appendChild(neuLogo(mark));
     const heading = el("div");
     const t = el("div", "pai-title");
@@ -907,6 +909,7 @@
       if (tab.id === "report-tab-icon") buildReport();
       if (tab.id === "zap-sketch-tab-icon") buildZapSketch();
       if (tab.id === "measure-tab-icon") buildMeasure();
+      if (tab.id === "stain-tab-icon") buildStainLab();
       showTab(rail, tab.id);
     };
   }
@@ -1397,6 +1400,216 @@
     ui.body.append(left, right);
   }
 
+  // --------------------------------------------------- stain lab (virtual staining bench)
+  function buildStainLab() {
+    if (document.getElementById("stain-tab-content")) return;
+    const ui = contentPanel("stain-tab-content", "Stain Lab", "NO DYE (UNSTAINED)  ->  ADD SAFRANIN  ->  ADD FAST GREEN");
+    if (!ui) return;
+    installPress(ui.panel);
+
+    let views = null;
+    let safraninOn = false;
+    let fastGreenOn = false;
+
+    const left = el("div", "pai-left");
+    const card = el("div", "pai-card");
+    card.style.cssText = "display:flex;flex-direction:column;gap:9px;overflow-y:auto;";
+    card.appendChild(el("div", "pai-title", "VIRTUAL STAINING BENCH"));
+    card.appendChild(el("div", "pai-note", "Start with an unstained slide, add each dye one at a time, and drag the curtain to compare."));
+
+    const srcRow = el("div", "pai-row");
+    const fileIn = el("input");
+    fileIn.type = "file";
+    fileIn.accept = "image/*";
+    fileIn.style.display = "none";
+    const uploadBtn = el("button", "pai-btn", "UPLOAD SLIDE");
+    uploadBtn.type = "button";
+    uploadBtn.onclick = () => fileIn.click();
+    const snapBtn = el("button", "pai-btn", "GRAB LIVE SNAPSHOT");
+    snapBtn.type = "button";
+    srcRow.append(fileIn, uploadBtn, snapBtn);
+    card.appendChild(srcRow);
+
+    const dyeWrap = el("div");
+    dyeWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;border-top:2px solid #000;padding-top:8px;";
+    dyeWrap.appendChild(el("div", "pai-sub", "1. APPLY DYES TO THE SLIDE"));
+
+    const safBtn = el("button", "pai-chip", "☐ Drop Safranin O (Red → Lignin / Xylem)");
+    safBtn.type = "button";
+    safBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const fgBtn = el("button", "pai-chip", "☐ Drop Fast Green (Teal → Cellulose / Phloem)");
+    fgBtn.type = "button";
+    fgBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const washBtn = el("button", "pai-btn", "Wash All Dyes (Reset to Unstained)");
+    washBtn.type = "button";
+    washBtn.style.cssText = "padding:5px 8px;font-size:10px;";
+
+    dyeWrap.append(safBtn, fgBtn, washBtn);
+    card.appendChild(dyeWrap);
+
+    const sliderWrap = el("div");
+    sliderWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;border-top:2px solid #000;padding-top:8px;";
+    sliderWrap.appendChild(el("div", "pai-sub", "2. DRAG CURTAIN: NO DYE (LEFT) vs. WITH DYE (RIGHT)"));
+    const sliderRow = el("div", "pai-slider-row");
+    const curtainSlider = el("input");
+    curtainSlider.type = "range";
+    curtainSlider.min = "0";
+    curtainSlider.max = "100";
+    curtainSlider.value = "50";
+    sliderRow.append(el("span", "", "FULL DYE"), curtainSlider, el("span", "", "UNSTAINED"));
+    sliderWrap.appendChild(sliderRow);
+    card.appendChild(sliderWrap);
+
+    const statsBox = el("div", "pai-card");
+    statsBox.style.cssText = "background:var(--nb-bg);font-size:11px;line-height:1.45;";
+    statsBox.textContent = "Measured Contrast: load a slide to see real optical contrast gain.";
+    card.appendChild(statsBox);
+
+    const explainBox = el("div", "pai-ratio-box", "Load a slide (upload, snapshot, or saved gallery) to begin the virtual staining experiment.");
+    card.appendChild(explainBox);
+    const status = el("div", "pai-note", "");
+    card.appendChild(status);
+    left.appendChild(card);
+
+    const right = el("div", "pai-right");
+    const stage = el("div", "pai-sketch-stage");
+    stage.style.cursor = "ew-resize";
+    const baseImg = el("img");
+    baseImg.alt = "Unstained simulation";
+    const stainedImg = el("img");
+    stainedImg.alt = "Stained view";
+    stainedImg.style.pointerEvents = "none";
+
+    const divider = el("div");
+    divider.style.cssText = "position:absolute;top:0;bottom:0;left:50%;width:3px;background:#ffd23f;box-shadow:0 0 0 1px #000;pointer-events:none;display:none;";
+    const leftTag = el("div", "pai-live-tag", "UNSTAINED (NO DYE)");
+    leftTag.style.cssText = "position:absolute;left:8px;top:8px;bottom:auto;display:none;";
+    const rightTag = el("div", "pai-live-tag", "WITH DYE");
+    rightTag.style.cssText = "position:absolute;right:8px;left:auto;top:8px;bottom:auto;display:none;";
+    const placeholder = el("div", "pai-note", "Upload, capture, or pick a saved slide below.");
+    stage.append(baseImg, stainedImg, divider, leftTag, rightTag, placeholder);
+    right.appendChild(stage);
+
+    function updateCurtain() {
+      const pct = Number(curtainSlider.value);
+      stainedImg.style.clipPath = "inset(0 0 0 " + pct + "%)";
+      divider.style.left = pct + "%";
+      leftTag.style.display = views && pct > 8 ? "block" : "none";
+      rightTag.style.display = views && pct < 92 ? "block" : "none";
+      divider.style.display = views ? "block" : "none";
+    }
+
+    function renderBench() {
+      safBtn.classList.toggle("active", safraninOn);
+      safBtn.textContent = (safraninOn ? "☑ " : "☐ ") + "Drop Safranin O (Red → Lignin / Xylem)";
+      fgBtn.classList.toggle("active", fastGreenOn);
+      fgBtn.textContent = (fastGreenOn ? "☑ " : "☐ ") + "Drop Fast Green (Teal → Cellulose / Phloem)";
+
+      if (!views) return;
+      baseImg.src = views.unstained_data_url;
+      baseImg.style.display = "block";
+      placeholder.style.display = "none";
+
+      let targetUrl = views.unstained_data_url;
+      let tagText = "UNSTAINED (NO DYE)";
+      let explain = "No dye applied: Lignin and cellulose have nearly identical light absorption, so thick xylem vessels blend into pale grey tissue.";
+      const st = views.stats || {};
+      let statText = "Contrast vs. Unstained: 1.0× (baseline low contrast)";
+
+      if (safraninOn && fastGreenOn) {
+        targetUrl = views.original_data_url;
+        tagText = "DOUBLE-STAINED (SAFRANIN + FAST GREEN)";
+        explain = "Double-Stained: Safranin binds acidic lignin (red xylem) while Fast Green counterstains cellulose (teal parenchyma/phloem) — every tissue type stands out.";
+        statText = "Measured Contrast Gain: " + (st.double_contrast_boost || "?") + "× | Lignin: " + (st.lignin_pct || 0) + "% | Cellulose: " + (st.cellulose_pct || 0) + "%";
+      } else if (safraninOn) {
+        targetUrl = views.lignin_data_url;
+        tagText = "SAFRANIN O ONLY (LIGNIN)";
+        explain = "Safranin O Only: Positively charged Safranin binds to acidic lignin in thick xylem walls (red), while unstained cellulose cells remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.lignin_contrast_boost || "?") + "× | Lignin-stained area: " + (st.lignin_pct || 0) + "%";
+      } else if (fastGreenOn) {
+        targetUrl = views.cellulose_data_url;
+        tagText = "FAST GREEN ONLY (CELLULOSE)";
+        explain = "Fast Green Only: Binds to thin cellulose walls in parenchyma & phloem (teal), while lignified xylem walls remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.cellulose_contrast_boost || "?") + "× | Cellulose-stained area: " + (st.cellulose_pct || 0) + "%";
+      }
+
+      stainedImg.src = targetUrl;
+      stainedImg.style.display = "block";
+      rightTag.textContent = tagText;
+      explainBox.textContent = explain;
+      statsBox.textContent = statText;
+      updateCurtain();
+    }
+
+    safBtn.onclick = () => {
+      safraninOn = !safraninOn;
+      if (safraninOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    fgBtn.onclick = () => {
+      fastGreenOn = !fastGreenOn;
+      if (fastGreenOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    washBtn.onclick = () => {
+      safraninOn = false;
+      fastGreenOn = false;
+      renderBench();
+    };
+    curtainSlider.oninput = updateCurtain;
+    stage.onmousemove = (e) => {
+      if (e.buttons !== 1 || !views) return;
+      const r = stage.getBoundingClientRect();
+      curtainSlider.value = String(Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100))));
+      updateCurtain();
+    };
+
+    async function processBlob(blob) {
+      status.textContent = "Preparing virtual staining bench...";
+      try {
+        const fd = new FormData();
+        fd.append("image", blob, "slide.jpg");
+        const r = await jetson("/api/split-stains", { method: "POST", body: fd, signal: timeoutSignal(30000) });
+        views = await r.json();
+        safraninOn = false;
+        fastGreenOn = false;
+        curtainSlider.value = "50";
+        renderBench();
+        status.textContent = "Ready in " + (views.elapsed_ms || "?") + " ms — click a dye dropper to stain!";
+      } catch (e) {
+        status.textContent = friendly(e);
+      }
+    }
+
+    fileIn.onchange = () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      processBlob(f);
+      fileIn.value = "";
+    };
+    snapBtn.onclick = async () => {
+      snapBtn.disabled = true;
+      status.textContent = "Grabbing live microscope snapshot...";
+      try {
+        const r = await fetch(OF_API + "/camera/snapshot", { cache: "no-store" });
+        await ensure(r);
+        await processBlob(await r.blob());
+      } catch (e) { status.textContent = friendly(e); }
+      snapBtn.disabled = false;
+    };
+
+    right.appendChild(galleryCard(false, async (item, url) => {
+      try {
+        const r = await fetch(url);
+        await ensure(r);
+        await processBlob(await r.blob());
+      } catch (e) { status.textContent = friendly(e); }
+    }));
+    ui.body.append(left, right);
+  }
+
   // --------------------------------------------------- measure (SAM 2 length lab)
   function buildMeasure() {
     if (document.getElementById("measure-tab-content")) return;
@@ -1858,6 +2071,216 @@
         const r = await fetch(url);
         await ensure(r);
         setSource(await r.blob(), "Saved slide loaded — click directly inside any cell to measure its length.");
+      } catch (e) { status.textContent = friendly(e); }
+    }));
+    ui.body.append(left, right);
+  }
+
+  // --------------------------------------------------- stain lab (virtual staining bench)
+  function buildStainLab() {
+    if (document.getElementById("stain-tab-content")) return;
+    const ui = contentPanel("stain-tab-content", "Stain Lab", "NO DYE (UNSTAINED)  ->  ADD SAFRANIN  ->  ADD FAST GREEN");
+    if (!ui) return;
+    installPress(ui.panel);
+
+    let views = null;
+    let safraninOn = false;
+    let fastGreenOn = false;
+
+    const left = el("div", "pai-left");
+    const card = el("div", "pai-card");
+    card.style.cssText = "display:flex;flex-direction:column;gap:9px;overflow-y:auto;";
+    card.appendChild(el("div", "pai-title", "VIRTUAL STAINING BENCH"));
+    card.appendChild(el("div", "pai-note", "Start with an unstained slide, add each dye one at a time, and drag the curtain to compare."));
+
+    const srcRow = el("div", "pai-row");
+    const fileIn = el("input");
+    fileIn.type = "file";
+    fileIn.accept = "image/*";
+    fileIn.style.display = "none";
+    const uploadBtn = el("button", "pai-btn", "UPLOAD SLIDE");
+    uploadBtn.type = "button";
+    uploadBtn.onclick = () => fileIn.click();
+    const snapBtn = el("button", "pai-btn", "GRAB LIVE SNAPSHOT");
+    snapBtn.type = "button";
+    srcRow.append(fileIn, uploadBtn, snapBtn);
+    card.appendChild(srcRow);
+
+    const dyeWrap = el("div");
+    dyeWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;border-top:2px solid #000;padding-top:8px;";
+    dyeWrap.appendChild(el("div", "pai-sub", "1. APPLY DYES TO THE SLIDE"));
+
+    const safBtn = el("button", "pai-chip", "☐ Drop Safranin O (Red → Lignin / Xylem)");
+    safBtn.type = "button";
+    safBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const fgBtn = el("button", "pai-chip", "☐ Drop Fast Green (Teal → Cellulose / Phloem)");
+    fgBtn.type = "button";
+    fgBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const washBtn = el("button", "pai-btn", "Wash All Dyes (Reset to Unstained)");
+    washBtn.type = "button";
+    washBtn.style.cssText = "padding:5px 8px;font-size:10px;";
+
+    dyeWrap.append(safBtn, fgBtn, washBtn);
+    card.appendChild(dyeWrap);
+
+    const sliderWrap = el("div");
+    sliderWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;border-top:2px solid #000;padding-top:8px;";
+    sliderWrap.appendChild(el("div", "pai-sub", "2. DRAG CURTAIN: NO DYE (LEFT) vs. WITH DYE (RIGHT)"));
+    const sliderRow = el("div", "pai-slider-row");
+    const curtainSlider = el("input");
+    curtainSlider.type = "range";
+    curtainSlider.min = "0";
+    curtainSlider.max = "100";
+    curtainSlider.value = "50";
+    sliderRow.append(el("span", "", "FULL DYE"), curtainSlider, el("span", "", "UNSTAINED"));
+    sliderWrap.appendChild(sliderRow);
+    card.appendChild(sliderWrap);
+
+    const statsBox = el("div", "pai-card");
+    statsBox.style.cssText = "background:var(--nb-bg);font-size:11px;line-height:1.45;";
+    statsBox.textContent = "Measured Contrast: load a slide to see real optical contrast gain.";
+    card.appendChild(statsBox);
+
+    const explainBox = el("div", "pai-ratio-box", "Load a slide (upload, snapshot, or saved gallery) to begin the virtual staining experiment.");
+    card.appendChild(explainBox);
+    const status = el("div", "pai-note", "");
+    card.appendChild(status);
+    left.appendChild(card);
+
+    const right = el("div", "pai-right");
+    const stage = el("div", "pai-sketch-stage");
+    stage.style.cursor = "ew-resize";
+    const baseImg = el("img");
+    baseImg.alt = "Unstained simulation";
+    const stainedImg = el("img");
+    stainedImg.alt = "Stained view";
+    stainedImg.style.pointerEvents = "none";
+
+    const divider = el("div");
+    divider.style.cssText = "position:absolute;top:0;bottom:0;left:50%;width:3px;background:#ffd23f;box-shadow:0 0 0 1px #000;pointer-events:none;display:none;";
+    const leftTag = el("div", "pai-live-tag", "UNSTAINED (NO DYE)");
+    leftTag.style.cssText = "position:absolute;left:8px;top:8px;bottom:auto;display:none;";
+    const rightTag = el("div", "pai-live-tag", "WITH DYE");
+    rightTag.style.cssText = "position:absolute;right:8px;left:auto;top:8px;bottom:auto;display:none;";
+    const placeholder = el("div", "pai-note", "Upload, capture, or pick a saved slide below.");
+    stage.append(baseImg, stainedImg, divider, leftTag, rightTag, placeholder);
+    right.appendChild(stage);
+
+    function updateCurtain() {
+      const pct = Number(curtainSlider.value);
+      stainedImg.style.clipPath = "inset(0 0 0 " + pct + "%)";
+      divider.style.left = pct + "%";
+      leftTag.style.display = views && pct > 8 ? "block" : "none";
+      rightTag.style.display = views && pct < 92 ? "block" : "none";
+      divider.style.display = views ? "block" : "none";
+    }
+
+    function renderBench() {
+      safBtn.classList.toggle("active", safraninOn);
+      safBtn.textContent = (safraninOn ? "☑ " : "☐ ") + "Drop Safranin O (Red → Lignin / Xylem)";
+      fgBtn.classList.toggle("active", fastGreenOn);
+      fgBtn.textContent = (fastGreenOn ? "☑ " : "☐ ") + "Drop Fast Green (Teal → Cellulose / Phloem)";
+
+      if (!views) return;
+      baseImg.src = views.unstained_data_url;
+      baseImg.style.display = "block";
+      placeholder.style.display = "none";
+
+      let targetUrl = views.unstained_data_url;
+      let tagText = "UNSTAINED (NO DYE)";
+      let explain = "No dye applied: Lignin and cellulose have nearly identical light absorption, so thick xylem vessels blend into pale grey tissue.";
+      const st = views.stats || {};
+      let statText = "Contrast vs. Unstained: 1.0× (baseline low contrast)";
+
+      if (safraninOn && fastGreenOn) {
+        targetUrl = views.original_data_url;
+        tagText = "DOUBLE-STAINED (SAFRANIN + FAST GREEN)";
+        explain = "Double-Stained: Safranin binds acidic lignin (red xylem) while Fast Green counterstains cellulose (teal parenchyma/phloem) — every tissue type stands out.";
+        statText = "Measured Contrast Gain: " + (st.double_contrast_boost || "?") + "× | Lignin: " + (st.lignin_pct || 0) + "% | Cellulose: " + (st.cellulose_pct || 0) + "%";
+      } else if (safraninOn) {
+        targetUrl = views.lignin_data_url;
+        tagText = "SAFRANIN O ONLY (LIGNIN)";
+        explain = "Safranin O Only: Positively charged Safranin binds to acidic lignin in thick xylem walls (red), while unstained cellulose cells remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.lignin_contrast_boost || "?") + "× | Lignin-stained area: " + (st.lignin_pct || 0) + "%";
+      } else if (fastGreenOn) {
+        targetUrl = views.cellulose_data_url;
+        tagText = "FAST GREEN ONLY (CELLULOSE)";
+        explain = "Fast Green Only: Binds to thin cellulose walls in parenchyma & phloem (teal), while lignified xylem walls remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.cellulose_contrast_boost || "?") + "× | Cellulose-stained area: " + (st.cellulose_pct || 0) + "%";
+      }
+
+      stainedImg.src = targetUrl;
+      stainedImg.style.display = "block";
+      rightTag.textContent = tagText;
+      explainBox.textContent = explain;
+      statsBox.textContent = statText;
+      updateCurtain();
+    }
+
+    safBtn.onclick = () => {
+      safraninOn = !safraninOn;
+      if (safraninOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    fgBtn.onclick = () => {
+      fastGreenOn = !fastGreenOn;
+      if (fastGreenOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    washBtn.onclick = () => {
+      safraninOn = false;
+      fastGreenOn = false;
+      renderBench();
+    };
+    curtainSlider.oninput = updateCurtain;
+    stage.onmousemove = (e) => {
+      if (e.buttons !== 1 || !views) return;
+      const r = stage.getBoundingClientRect();
+      curtainSlider.value = String(Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100))));
+      updateCurtain();
+    };
+
+    async function processBlob(blob) {
+      status.textContent = "Preparing virtual staining bench...";
+      try {
+        const fd = new FormData();
+        fd.append("image", blob, "slide.jpg");
+        const r = await jetson("/api/split-stains", { method: "POST", body: fd, signal: timeoutSignal(30000) });
+        views = await r.json();
+        safraninOn = false;
+        fastGreenOn = false;
+        curtainSlider.value = "50";
+        renderBench();
+        status.textContent = "Ready in " + (views.elapsed_ms || "?") + " ms — click a dye dropper to stain!";
+      } catch (e) {
+        status.textContent = friendly(e);
+      }
+    }
+
+    fileIn.onchange = () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      processBlob(f);
+      fileIn.value = "";
+    };
+    snapBtn.onclick = async () => {
+      snapBtn.disabled = true;
+      status.textContent = "Grabbing live microscope snapshot...";
+      try {
+        const r = await fetch(OF_API + "/camera/snapshot", { cache: "no-store" });
+        await ensure(r);
+        await processBlob(await r.blob());
+      } catch (e) { status.textContent = friendly(e); }
+      snapBtn.disabled = false;
+    };
+
+    right.appendChild(galleryCard(false, async (item, url) => {
+      try {
+        const r = await fetch(url);
+        await ensure(r);
+        await processBlob(await r.blob());
       } catch (e) { status.textContent = friendly(e); }
     }));
     ui.body.append(left, right);
@@ -2510,6 +2933,216 @@
     ui.body.append(left, right);
   }
 
+  // --------------------------------------------------- stain lab (virtual staining bench)
+  function buildStainLab() {
+    if (document.getElementById("stain-tab-content")) return;
+    const ui = contentPanel("stain-tab-content", "Stain Lab", "NO DYE (UNSTAINED)  ->  ADD SAFRANIN  ->  ADD FAST GREEN");
+    if (!ui) return;
+    installPress(ui.panel);
+
+    let views = null;
+    let safraninOn = false;
+    let fastGreenOn = false;
+
+    const left = el("div", "pai-left");
+    const card = el("div", "pai-card");
+    card.style.cssText = "display:flex;flex-direction:column;gap:9px;overflow-y:auto;";
+    card.appendChild(el("div", "pai-title", "VIRTUAL STAINING BENCH"));
+    card.appendChild(el("div", "pai-note", "Start with an unstained slide, add each dye one at a time, and drag the curtain to compare."));
+
+    const srcRow = el("div", "pai-row");
+    const fileIn = el("input");
+    fileIn.type = "file";
+    fileIn.accept = "image/*";
+    fileIn.style.display = "none";
+    const uploadBtn = el("button", "pai-btn", "UPLOAD SLIDE");
+    uploadBtn.type = "button";
+    uploadBtn.onclick = () => fileIn.click();
+    const snapBtn = el("button", "pai-btn", "GRAB LIVE SNAPSHOT");
+    snapBtn.type = "button";
+    srcRow.append(fileIn, uploadBtn, snapBtn);
+    card.appendChild(srcRow);
+
+    const dyeWrap = el("div");
+    dyeWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;border-top:2px solid #000;padding-top:8px;";
+    dyeWrap.appendChild(el("div", "pai-sub", "1. APPLY DYES TO THE SLIDE"));
+
+    const safBtn = el("button", "pai-chip", "☐ Drop Safranin O (Red → Lignin / Xylem)");
+    safBtn.type = "button";
+    safBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const fgBtn = el("button", "pai-chip", "☐ Drop Fast Green (Teal → Cellulose / Phloem)");
+    fgBtn.type = "button";
+    fgBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const washBtn = el("button", "pai-btn", "Wash All Dyes (Reset to Unstained)");
+    washBtn.type = "button";
+    washBtn.style.cssText = "padding:5px 8px;font-size:10px;";
+
+    dyeWrap.append(safBtn, fgBtn, washBtn);
+    card.appendChild(dyeWrap);
+
+    const sliderWrap = el("div");
+    sliderWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;border-top:2px solid #000;padding-top:8px;";
+    sliderWrap.appendChild(el("div", "pai-sub", "2. DRAG CURTAIN: NO DYE (LEFT) vs. WITH DYE (RIGHT)"));
+    const sliderRow = el("div", "pai-slider-row");
+    const curtainSlider = el("input");
+    curtainSlider.type = "range";
+    curtainSlider.min = "0";
+    curtainSlider.max = "100";
+    curtainSlider.value = "50";
+    sliderRow.append(el("span", "", "FULL DYE"), curtainSlider, el("span", "", "UNSTAINED"));
+    sliderWrap.appendChild(sliderRow);
+    card.appendChild(sliderWrap);
+
+    const statsBox = el("div", "pai-card");
+    statsBox.style.cssText = "background:var(--nb-bg);font-size:11px;line-height:1.45;";
+    statsBox.textContent = "Measured Contrast: load a slide to see real optical contrast gain.";
+    card.appendChild(statsBox);
+
+    const explainBox = el("div", "pai-ratio-box", "Load a slide (upload, snapshot, or saved gallery) to begin the virtual staining experiment.");
+    card.appendChild(explainBox);
+    const status = el("div", "pai-note", "");
+    card.appendChild(status);
+    left.appendChild(card);
+
+    const right = el("div", "pai-right");
+    const stage = el("div", "pai-sketch-stage");
+    stage.style.cursor = "ew-resize";
+    const baseImg = el("img");
+    baseImg.alt = "Unstained simulation";
+    const stainedImg = el("img");
+    stainedImg.alt = "Stained view";
+    stainedImg.style.pointerEvents = "none";
+
+    const divider = el("div");
+    divider.style.cssText = "position:absolute;top:0;bottom:0;left:50%;width:3px;background:#ffd23f;box-shadow:0 0 0 1px #000;pointer-events:none;display:none;";
+    const leftTag = el("div", "pai-live-tag", "UNSTAINED (NO DYE)");
+    leftTag.style.cssText = "position:absolute;left:8px;top:8px;bottom:auto;display:none;";
+    const rightTag = el("div", "pai-live-tag", "WITH DYE");
+    rightTag.style.cssText = "position:absolute;right:8px;left:auto;top:8px;bottom:auto;display:none;";
+    const placeholder = el("div", "pai-note", "Upload, capture, or pick a saved slide below.");
+    stage.append(baseImg, stainedImg, divider, leftTag, rightTag, placeholder);
+    right.appendChild(stage);
+
+    function updateCurtain() {
+      const pct = Number(curtainSlider.value);
+      stainedImg.style.clipPath = "inset(0 0 0 " + pct + "%)";
+      divider.style.left = pct + "%";
+      leftTag.style.display = views && pct > 8 ? "block" : "none";
+      rightTag.style.display = views && pct < 92 ? "block" : "none";
+      divider.style.display = views ? "block" : "none";
+    }
+
+    function renderBench() {
+      safBtn.classList.toggle("active", safraninOn);
+      safBtn.textContent = (safraninOn ? "☑ " : "☐ ") + "Drop Safranin O (Red → Lignin / Xylem)";
+      fgBtn.classList.toggle("active", fastGreenOn);
+      fgBtn.textContent = (fastGreenOn ? "☑ " : "☐ ") + "Drop Fast Green (Teal → Cellulose / Phloem)";
+
+      if (!views) return;
+      baseImg.src = views.unstained_data_url;
+      baseImg.style.display = "block";
+      placeholder.style.display = "none";
+
+      let targetUrl = views.unstained_data_url;
+      let tagText = "UNSTAINED (NO DYE)";
+      let explain = "No dye applied: Lignin and cellulose have nearly identical light absorption, so thick xylem vessels blend into pale grey tissue.";
+      const st = views.stats || {};
+      let statText = "Contrast vs. Unstained: 1.0× (baseline low contrast)";
+
+      if (safraninOn && fastGreenOn) {
+        targetUrl = views.original_data_url;
+        tagText = "DOUBLE-STAINED (SAFRANIN + FAST GREEN)";
+        explain = "Double-Stained: Safranin binds acidic lignin (red xylem) while Fast Green counterstains cellulose (teal parenchyma/phloem) — every tissue type stands out.";
+        statText = "Measured Contrast Gain: " + (st.double_contrast_boost || "?") + "× | Lignin: " + (st.lignin_pct || 0) + "% | Cellulose: " + (st.cellulose_pct || 0) + "%";
+      } else if (safraninOn) {
+        targetUrl = views.lignin_data_url;
+        tagText = "SAFRANIN O ONLY (LIGNIN)";
+        explain = "Safranin O Only: Positively charged Safranin binds to acidic lignin in thick xylem walls (red), while unstained cellulose cells remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.lignin_contrast_boost || "?") + "× | Lignin-stained area: " + (st.lignin_pct || 0) + "%";
+      } else if (fastGreenOn) {
+        targetUrl = views.cellulose_data_url;
+        tagText = "FAST GREEN ONLY (CELLULOSE)";
+        explain = "Fast Green Only: Binds to thin cellulose walls in parenchyma & phloem (teal), while lignified xylem walls remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.cellulose_contrast_boost || "?") + "× | Cellulose-stained area: " + (st.cellulose_pct || 0) + "%";
+      }
+
+      stainedImg.src = targetUrl;
+      stainedImg.style.display = "block";
+      rightTag.textContent = tagText;
+      explainBox.textContent = explain;
+      statsBox.textContent = statText;
+      updateCurtain();
+    }
+
+    safBtn.onclick = () => {
+      safraninOn = !safraninOn;
+      if (safraninOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    fgBtn.onclick = () => {
+      fastGreenOn = !fastGreenOn;
+      if (fastGreenOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    washBtn.onclick = () => {
+      safraninOn = false;
+      fastGreenOn = false;
+      renderBench();
+    };
+    curtainSlider.oninput = updateCurtain;
+    stage.onmousemove = (e) => {
+      if (e.buttons !== 1 || !views) return;
+      const r = stage.getBoundingClientRect();
+      curtainSlider.value = String(Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100))));
+      updateCurtain();
+    };
+
+    async function processBlob(blob) {
+      status.textContent = "Preparing virtual staining bench...";
+      try {
+        const fd = new FormData();
+        fd.append("image", blob, "slide.jpg");
+        const r = await jetson("/api/split-stains", { method: "POST", body: fd, signal: timeoutSignal(30000) });
+        views = await r.json();
+        safraninOn = false;
+        fastGreenOn = false;
+        curtainSlider.value = "50";
+        renderBench();
+        status.textContent = "Ready in " + (views.elapsed_ms || "?") + " ms — click a dye dropper to stain!";
+      } catch (e) {
+        status.textContent = friendly(e);
+      }
+    }
+
+    fileIn.onchange = () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      processBlob(f);
+      fileIn.value = "";
+    };
+    snapBtn.onclick = async () => {
+      snapBtn.disabled = true;
+      status.textContent = "Grabbing live microscope snapshot...";
+      try {
+        const r = await fetch(OF_API + "/camera/snapshot", { cache: "no-store" });
+        await ensure(r);
+        await processBlob(await r.blob());
+      } catch (e) { status.textContent = friendly(e); }
+      snapBtn.disabled = false;
+    };
+
+    right.appendChild(galleryCard(false, async (item, url) => {
+      try {
+        const r = await fetch(url);
+        await ensure(r);
+        await processBlob(await r.blob());
+      } catch (e) { status.textContent = friendly(e); }
+    }));
+    ui.body.append(left, right);
+  }
+
   // --------------------------------------------------- measure (SAM 2 length lab)
   function buildMeasure() {
     if (document.getElementById("measure-tab-content")) return;
@@ -2971,6 +3604,216 @@
         const r = await fetch(url);
         await ensure(r);
         setSource(await r.blob(), "Saved slide loaded — click directly inside any cell to measure its length.");
+      } catch (e) { status.textContent = friendly(e); }
+    }));
+    ui.body.append(left, right);
+  }
+
+  // --------------------------------------------------- stain lab (virtual staining bench)
+  function buildStainLab() {
+    if (document.getElementById("stain-tab-content")) return;
+    const ui = contentPanel("stain-tab-content", "Stain Lab", "NO DYE (UNSTAINED)  ->  ADD SAFRANIN  ->  ADD FAST GREEN");
+    if (!ui) return;
+    installPress(ui.panel);
+
+    let views = null;
+    let safraninOn = false;
+    let fastGreenOn = false;
+
+    const left = el("div", "pai-left");
+    const card = el("div", "pai-card");
+    card.style.cssText = "display:flex;flex-direction:column;gap:9px;overflow-y:auto;";
+    card.appendChild(el("div", "pai-title", "VIRTUAL STAINING BENCH"));
+    card.appendChild(el("div", "pai-note", "Start with an unstained slide, add each dye one at a time, and drag the curtain to compare."));
+
+    const srcRow = el("div", "pai-row");
+    const fileIn = el("input");
+    fileIn.type = "file";
+    fileIn.accept = "image/*";
+    fileIn.style.display = "none";
+    const uploadBtn = el("button", "pai-btn", "UPLOAD SLIDE");
+    uploadBtn.type = "button";
+    uploadBtn.onclick = () => fileIn.click();
+    const snapBtn = el("button", "pai-btn", "GRAB LIVE SNAPSHOT");
+    snapBtn.type = "button";
+    srcRow.append(fileIn, uploadBtn, snapBtn);
+    card.appendChild(srcRow);
+
+    const dyeWrap = el("div");
+    dyeWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;border-top:2px solid #000;padding-top:8px;";
+    dyeWrap.appendChild(el("div", "pai-sub", "1. APPLY DYES TO THE SLIDE"));
+
+    const safBtn = el("button", "pai-chip", "☐ Drop Safranin O (Red → Lignin / Xylem)");
+    safBtn.type = "button";
+    safBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const fgBtn = el("button", "pai-chip", "☐ Drop Fast Green (Teal → Cellulose / Phloem)");
+    fgBtn.type = "button";
+    fgBtn.style.cssText = "text-align:left;padding:8px 10px;font-size:11px;";
+
+    const washBtn = el("button", "pai-btn", "Wash All Dyes (Reset to Unstained)");
+    washBtn.type = "button";
+    washBtn.style.cssText = "padding:5px 8px;font-size:10px;";
+
+    dyeWrap.append(safBtn, fgBtn, washBtn);
+    card.appendChild(dyeWrap);
+
+    const sliderWrap = el("div");
+    sliderWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;border-top:2px solid #000;padding-top:8px;";
+    sliderWrap.appendChild(el("div", "pai-sub", "2. DRAG CURTAIN: NO DYE (LEFT) vs. WITH DYE (RIGHT)"));
+    const sliderRow = el("div", "pai-slider-row");
+    const curtainSlider = el("input");
+    curtainSlider.type = "range";
+    curtainSlider.min = "0";
+    curtainSlider.max = "100";
+    curtainSlider.value = "50";
+    sliderRow.append(el("span", "", "FULL DYE"), curtainSlider, el("span", "", "UNSTAINED"));
+    sliderWrap.appendChild(sliderRow);
+    card.appendChild(sliderWrap);
+
+    const statsBox = el("div", "pai-card");
+    statsBox.style.cssText = "background:var(--nb-bg);font-size:11px;line-height:1.45;";
+    statsBox.textContent = "Measured Contrast: load a slide to see real optical contrast gain.";
+    card.appendChild(statsBox);
+
+    const explainBox = el("div", "pai-ratio-box", "Load a slide (upload, snapshot, or saved gallery) to begin the virtual staining experiment.");
+    card.appendChild(explainBox);
+    const status = el("div", "pai-note", "");
+    card.appendChild(status);
+    left.appendChild(card);
+
+    const right = el("div", "pai-right");
+    const stage = el("div", "pai-sketch-stage");
+    stage.style.cursor = "ew-resize";
+    const baseImg = el("img");
+    baseImg.alt = "Unstained simulation";
+    const stainedImg = el("img");
+    stainedImg.alt = "Stained view";
+    stainedImg.style.pointerEvents = "none";
+
+    const divider = el("div");
+    divider.style.cssText = "position:absolute;top:0;bottom:0;left:50%;width:3px;background:#ffd23f;box-shadow:0 0 0 1px #000;pointer-events:none;display:none;";
+    const leftTag = el("div", "pai-live-tag", "UNSTAINED (NO DYE)");
+    leftTag.style.cssText = "position:absolute;left:8px;top:8px;bottom:auto;display:none;";
+    const rightTag = el("div", "pai-live-tag", "WITH DYE");
+    rightTag.style.cssText = "position:absolute;right:8px;left:auto;top:8px;bottom:auto;display:none;";
+    const placeholder = el("div", "pai-note", "Upload, capture, or pick a saved slide below.");
+    stage.append(baseImg, stainedImg, divider, leftTag, rightTag, placeholder);
+    right.appendChild(stage);
+
+    function updateCurtain() {
+      const pct = Number(curtainSlider.value);
+      stainedImg.style.clipPath = "inset(0 0 0 " + pct + "%)";
+      divider.style.left = pct + "%";
+      leftTag.style.display = views && pct > 8 ? "block" : "none";
+      rightTag.style.display = views && pct < 92 ? "block" : "none";
+      divider.style.display = views ? "block" : "none";
+    }
+
+    function renderBench() {
+      safBtn.classList.toggle("active", safraninOn);
+      safBtn.textContent = (safraninOn ? "☑ " : "☐ ") + "Drop Safranin O (Red → Lignin / Xylem)";
+      fgBtn.classList.toggle("active", fastGreenOn);
+      fgBtn.textContent = (fastGreenOn ? "☑ " : "☐ ") + "Drop Fast Green (Teal → Cellulose / Phloem)";
+
+      if (!views) return;
+      baseImg.src = views.unstained_data_url;
+      baseImg.style.display = "block";
+      placeholder.style.display = "none";
+
+      let targetUrl = views.unstained_data_url;
+      let tagText = "UNSTAINED (NO DYE)";
+      let explain = "No dye applied: Lignin and cellulose have nearly identical light absorption, so thick xylem vessels blend into pale grey tissue.";
+      const st = views.stats || {};
+      let statText = "Contrast vs. Unstained: 1.0× (baseline low contrast)";
+
+      if (safraninOn && fastGreenOn) {
+        targetUrl = views.original_data_url;
+        tagText = "DOUBLE-STAINED (SAFRANIN + FAST GREEN)";
+        explain = "Double-Stained: Safranin binds acidic lignin (red xylem) while Fast Green counterstains cellulose (teal parenchyma/phloem) — every tissue type stands out.";
+        statText = "Measured Contrast Gain: " + (st.double_contrast_boost || "?") + "× | Lignin: " + (st.lignin_pct || 0) + "% | Cellulose: " + (st.cellulose_pct || 0) + "%";
+      } else if (safraninOn) {
+        targetUrl = views.lignin_data_url;
+        tagText = "SAFRANIN O ONLY (LIGNIN)";
+        explain = "Safranin O Only: Positively charged Safranin binds to acidic lignin in thick xylem walls (red), while unstained cellulose cells remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.lignin_contrast_boost || "?") + "× | Lignin-stained area: " + (st.lignin_pct || 0) + "%";
+      } else if (fastGreenOn) {
+        targetUrl = views.cellulose_data_url;
+        tagText = "FAST GREEN ONLY (CELLULOSE)";
+        explain = "Fast Green Only: Binds to thin cellulose walls in parenchyma & phloem (teal), while lignified xylem walls remain faint grey.";
+        statText = "Measured Contrast Gain: " + (st.cellulose_contrast_boost || "?") + "× | Cellulose-stained area: " + (st.cellulose_pct || 0) + "%";
+      }
+
+      stainedImg.src = targetUrl;
+      stainedImg.style.display = "block";
+      rightTag.textContent = tagText;
+      explainBox.textContent = explain;
+      statsBox.textContent = statText;
+      updateCurtain();
+    }
+
+    safBtn.onclick = () => {
+      safraninOn = !safraninOn;
+      if (safraninOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    fgBtn.onclick = () => {
+      fastGreenOn = !fastGreenOn;
+      if (fastGreenOn && Number(curtainSlider.value) > 85) curtainSlider.value = "50";
+      renderBench();
+    };
+    washBtn.onclick = () => {
+      safraninOn = false;
+      fastGreenOn = false;
+      renderBench();
+    };
+    curtainSlider.oninput = updateCurtain;
+    stage.onmousemove = (e) => {
+      if (e.buttons !== 1 || !views) return;
+      const r = stage.getBoundingClientRect();
+      curtainSlider.value = String(Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100))));
+      updateCurtain();
+    };
+
+    async function processBlob(blob) {
+      status.textContent = "Preparing virtual staining bench...";
+      try {
+        const fd = new FormData();
+        fd.append("image", blob, "slide.jpg");
+        const r = await jetson("/api/split-stains", { method: "POST", body: fd, signal: timeoutSignal(30000) });
+        views = await r.json();
+        safraninOn = false;
+        fastGreenOn = false;
+        curtainSlider.value = "50";
+        renderBench();
+        status.textContent = "Ready in " + (views.elapsed_ms || "?") + " ms — click a dye dropper to stain!";
+      } catch (e) {
+        status.textContent = friendly(e);
+      }
+    }
+
+    fileIn.onchange = () => {
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      processBlob(f);
+      fileIn.value = "";
+    };
+    snapBtn.onclick = async () => {
+      snapBtn.disabled = true;
+      status.textContent = "Grabbing live microscope snapshot...";
+      try {
+        const r = await fetch(OF_API + "/camera/snapshot", { cache: "no-store" });
+        await ensure(r);
+        await processBlob(await r.blob());
+      } catch (e) { status.textContent = friendly(e); }
+      snapBtn.disabled = false;
+    };
+
+    right.appendChild(galleryCard(false, async (item, url) => {
+      try {
+        const r = await fetch(url);
+        await ensure(r);
+        await processBlob(await r.blob());
       } catch (e) { status.textContent = friendly(e); }
     }));
     ui.body.append(left, right);

@@ -101,6 +101,9 @@ class ColourChannelDetectLUV(BackgroundDetectAlgorithm):
     background_stds: Optional[list[float]] = lt.setting(default=None, readonly=True)
     """The standard deviation of each channel in the colourspace."""
 
+    background_detail_stds: Optional[list[float]] = lt.setting(default=None, readonly=True)
+    """High-pass local detail standard deviation of each LUV channel for background."""
+
     # These are the same as those used for ChannelDeviationLUV. More detail is
     # provided there.
     min_stds = [0.5, 0.3, 0.5]
@@ -227,6 +230,9 @@ class ChannelDeviationLUV(BackgroundDetectAlgorithm):
     background_stds: Optional[list[float]] = lt.setting(default=None, readonly=True)
     """The standard deviation of each channel in the colourspace."""
 
+    background_detail_stds: Optional[list[float]] = lt.setting(default=None, readonly=True)
+    """High-pass local detail standard deviation of each LUV channel for background."""
+
     # Empirically, 0.5 seems to be approximate the standard deviation for a good image
     # in L and V. U appears to be about 60% of this value. U is about 65% of V when
     # converting white-noise in RGB into LUV (note that we are using cv2's internal
@@ -282,15 +288,30 @@ class ChannelDeviationLUV(BackgroundDetectAlgorithm):
             )
         image_luv = cv2.cvtColor(image, cv2.COLOR_RGB2LUV)
         stds = _chunked_stds(image_luv, 8, 8)
+        detail_luv = cv2.absdiff(image_luv, cv2.GaussianBlur(image_luv, (21, 21), 0))
+        detail_stds = _chunked_stds(detail_luv, 8, 8)
 
         bg_stds = self.background_stds
         l_cut = bg_stds[0] * self.channel_tolerance
         u_cut = bg_stds[1] * self.channel_tolerance
         v_cut = bg_stds[2] * self.channel_tolerance
 
-        populated_regions = (
+        bg_det = self.background_detail_stds or [1.0, 0.3, 0.6]
+        det_tol = min(float(self.channel_tolerance), 4.5)
+        dl_cut = max(bg_det[0] * det_tol, 3.5)
+        du_cut = max(bg_det[1] * det_tol, 0.9)
+        dv_cut = max(bg_det[2] * det_tol, 1.8)
+
+        raw_pop = (
             (stds[:, :, 0] > l_cut) | (stds[:, :, 1] > u_cut) | (stds[:, :, 2] > v_cut)
         )
+        # Reject smooth illumination/vignette gradients on empty white/blue glass.
+        detail_pop = (
+            (detail_stds[:, :, 0] > dl_cut)
+            | (detail_stds[:, :, 1] > du_cut)
+            | (detail_stds[:, :, 2] > dv_cut)
+        )
+        populated_regions = raw_pop & detail_pop
 
         return float(100 * np.sum(populated_regions) / 64)
 
@@ -321,6 +342,11 @@ class ChannelDeviationLUV(BackgroundDetectAlgorithm):
         std = np.median(c_stds, axis=(0, 1))
         std = np.maximum(std, self.min_stds)
         self.background_stds = std.tolist()
+
+        detail_luv = cv2.absdiff(image_luv, cv2.GaussianBlur(image_luv, (21, 21), 0))
+        d_stds = _chunked_stds(detail_luv, 8, 8)
+        d_med = np.maximum(np.median(d_stds, axis=(0, 1)), [0.5, 0.25, 0.4])
+        self.background_detail_stds = d_med.tolist()
 
 
 def _chunked_stds(img: np.ndarray, n_rows: int = 8, n_cols: int = 8) -> np.ndarray:

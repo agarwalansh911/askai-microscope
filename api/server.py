@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-import ai, counting, config, diagram_engine, measurement_engine, report_engine, store
+import ai, counting, config, diagram_engine, measurement_engine, report_engine, stain_splitter, store
 
 store.init_db()
 
@@ -525,6 +525,21 @@ async def api_measure_cell(
         )
     except Exception as exc:
         raise HTTPException(400, f"Measurement failed: {exc}")
+
+
+@app.post("/api/split-stains")
+async def api_split_stains(image: UploadFile = File(...), x_token: str = Header("")):
+    """Split a slide into Unstained, Lignin/Xylem, and Cellulose/Phloem views (pure OpenCV)."""
+    check(x_token)
+    raw = await image.read()
+    if not raw:
+        raise HTTPException(400, "Empty slide image")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"image too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)")
+    try:
+        return await asyncio.to_thread(stain_splitter.split_stains_from_bytes, raw)
+    except Exception as exc:
+        raise HTTPException(400, f"Stain separation failed: {exc}")
 
 class Item(BaseModel):
     question: str

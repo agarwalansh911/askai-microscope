@@ -1,0 +1,6 @@
+assets/teacher.json
+assets/teacher.tmp
+__pycache__/
+node_modules/
+desktop/node_modules/
+desktop/dist/

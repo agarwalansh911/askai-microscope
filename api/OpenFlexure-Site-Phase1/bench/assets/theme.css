@@ -1,0 +1,57 @@
+/* Loaded after the existing embedded extension. Keep all Vue layout and device state. */
+html.pai-microscope:has(#ts-root),html.pai-microscope:has(#ts-root):has(#app.uk-light){
+ --nb-font:Figtree,Inter,system-ui,sans-serif;--nb-display:var(--nb-font);--nb-mono:"JetBrains Mono",monospace;
+ --nb-bg:#fbf9fc;--nb-surface:#fff;--nb-ink:#17141f;--nb-muted:#5b5668;--nb-raised:#f7e3f1;
+ --nb-border:#17141f1c;--nb-focus:#c2379d;--nb-active-bg:#8e2674;--nb-active-ink:white;
+ --nb-hover-bg:#f7e3f1;--nb-hover-ink:#8e2674;--nb-btn-hover-bg:#8e2674;--nb-btn-hover-ink:white;
+ --nb-btn-shadow:none;--nb-btn-ring:none;--nb-btn-hover-shadow:0 4px 12px #8e26741a;
+ --nb-green:#a4e4cb;--nb-sky:#e1edff;--nb-pink:#f7c6de;--nb-orange:#ffebd6;--nb-yellow:#ffe3a3;
+ --nb-lav:#f7e3f1;--nb-line:var(--nb-border);--nb-on:var(--nb-ink);
+ --ts-shadow:0 1px 3px #17141f09,0 6px 20px #17141f0a;
+}
+html.pai-microscope:has(#ts-root):has(#app.uk-light){
+ --nb-bg:#0a0910;--nb-surface:#171523;--nb-ink:#fbf9fc;--nb-muted:#d4ccdd;--nb-raised:#30263b;
+ --nb-border:#ffffff26;--nb-focus:#ffe3a3;--nb-active-bg:#f7e3f1;--nb-active-ink:#17141f;
+ --nb-hover-bg:#39253c;--nb-hover-ink:white;--nb-btn-hover-bg:#f7e3f1;--nb-btn-hover-ink:#17141f;
+}
+html.pai-microscope:has(#ts-root) :is(body,#app,#app-content,#container-left,.ofm-tab,.pai-root){background:var(--nb-bg)!important;font-family:var(--nb-font)}
+html #app #switcher-left-container{border-right:1px solid var(--nb-border);background:var(--nb-surface);overflow-y:auto;scrollbar-width:thin}
+html #app #switcher-left{gap:5px}
+html #app #switcher-left>:is(a,#ts-home){border:0!important;border-radius:13px!important;box-shadow:none!important;transform:none!important;min-height:55px;font:650 12px var(--nb-font);text-transform:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer}
+html #app #switcher-left #ts-home{background:#f7e3f1!important;color:#8e2674!important;flex:none;margin:0 0 6px}
+html #app #switcher-left #ts-home span{color:inherit!important;font-size:26px}
+html #app #switcher-left .tabtitle{font:600 12px/1.2 var(--nb-font);letter-spacing:0;text-transform:none}
+html #app #switcher-left hr{height:1px;background:var(--nb-border)}
+html #app #container-left :is(.pai-banner,.pai-card,.pai-head,.uk-card,.uk-accordion-title,.ofm-tab-navbar,.logging-navbar,.logging-entry,.action-log-display,.pai-cardItem,.pai-chat,.pai-message,.pai-ratio-box,.pai-drop,.pai-preview,.pai-grid,.uk-panel){
+ border:1px solid var(--nb-border)!important;border-radius:15px!important;box-shadow:var(--ts-shadow)!important;transform:none!important}
+html #app #container-left :is(.pai-banner,.pai-card,.pai-head,.uk-card,.uk-accordion-title,.ofm-tab-navbar,.logging-navbar){
+ background:var(--nb-surface)!important;color:var(--nb-ink)!important}
+html #app #container-left :is(.pai-title,.pai-banner-title,.uk-card-title,.uk-accordion-title,h1,h2,h3,h4){font-family:var(--nb-display)!important;font-weight:700!important;letter-spacing:-.025em!important;text-transform:none!important}
+html #app #container-left :is(.pai-banner-sub,.pai-sub,.pai-note,.pai-who){font:500 13px/1.4 var(--nb-font);letter-spacing:0}
+html #app #container-left :is(.pai-banner-art,.pai-pill,.pai-chip){border:0!important;border-radius:12px!important;box-shadow:none!important}
+html #app #container-left .pai-banner-art{background:#f7e3f1!important;color:#8e2674!important}
+html #app #container-left .pai-banner-art span{color:inherit!important}
+html #app #container-left .pai-banner{padding:9px 14px;margin:8px}
+html #app #container-left .pai-ticker{display:none}
+html #app #container-left :is(.pai-btn,.uk-button,.pai-chip,button:not(.uk-modal-close-default,.icon-button,.dpad-btn,.uk-close),.settings-nav a,.pai-search,.pai-input,.uk-input,.uk-select,.uk-textarea,textarea,input:not([type=radio],[type=checkbox],[type=range],[type=color]),select){
+ border-width:1px!important;border-color:var(--nb-border)!important;border-radius:11px!important;box-shadow:none!important;text-transform:none!important;letter-spacing:0!important;font-family:var(--nb-font)!important;transform:none!important}
+html #app #container-left :is(.uk-button-primary,.pai-btn.primary){background:#8e2674!important;color:white!important}
+html #app #container-left :is(.control-component,.settings-nav,.ofm-sidebar){border-right:1px solid var(--nb-border)!important;box-shadow:none!important}
+html #app #container-left :is(.dpad-btn,.icon-button){border-radius:50%!important;box-shadow:none!important;border-width:1px!important}
+html #app #container-left :is(.stream-display,.pai-live,.pai-stream){background:#0a0910!important;box-shadow:none!important;border:0!important;border-radius:14px}
+html #app #container-left .gallery-display .uk-card-media-top{outline:none;border-radius:12px;overflow:hidden}
+html #app #container-left hr{border-top:1px solid var(--nb-border)}
+html #app :focus-visible{outline:3px solid var(--nb-focus)!important;outline-offset:2px!important}
+@media(max-width:720px){html #app #switcher-left{width:77px;padding-inline:4px!important}html #app #switcher-left .tabtitle{font-size:11px}html #app #container-left .pai-banner-sub{display:none}}
+@media(prefers-reduced-motion:reduce){html #app #switcher-left>a,html #app #container-left button{transition:none!important}}
+#ts-root[hidden]{display:none!important}
+#app-content:has(>#ts-root:not([hidden])) > :is(#switcher-left-container,#container-left){visibility:hidden;pointer-events:none}
+html #app #container-left :is(.pai-head,.pai-banner):has(.ts-friend:not([hidden])){overflow:visible;gap:14px;padding-block:10px}
+html #app #container-left :is(.pai-head,.pai-banner):has(.ts-friend:not([hidden])) > :is(.pai-banner-art,.pai-logo,.nb-logo){display:none}
+html #app #container-left .ts-friend{width:68px;height:68px;flex:none;display:block;object-fit:contain;margin:-10px 0;transform:rotate(-7deg);pointer-events:none}
+html #app #container-left .ts-friend[hidden],html[data-ts-mascots=off] #app #container-left .ts-friend{display:none!important}
+@media(max-width:680px),(max-height:560px){html #app #container-left .ts-friend{width:44px;height:44px;margin:-4px 0}}
+@media(prefers-reduced-motion:no-preference){
+html:not([data-ts-mascots=quiet]) #app #container-left .ts-friend{animation:ts-arrive .38s ease-out}
+}
+@keyframes ts-arrive{from{opacity:0;transform:translateY(6px) rotate(-16deg) scale(.84)}}

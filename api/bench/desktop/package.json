@@ -1,0 +1,11 @@
+{
+ "name":"thinkscope-desktop",
+ "productName":"ThinkScope",
+ "version":"1.0.0",
+ "private":true,
+ "description":"OpenFlexure classroom desktop client",
+ "main":"main.cjs",
+ "scripts":{"start":"electron .","package":"electron-builder --dir"},
+ "devDependencies":{"electron":"^41.0.0","electron-builder":"^26.0.0"},
+ "build":{"appId":"in.thinkrobotics.thinkscope","files":["main.cjs","client.cjs","bundle/**","!bundle/**/teacher.*"]}
+}

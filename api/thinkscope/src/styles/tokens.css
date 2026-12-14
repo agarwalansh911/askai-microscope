@@ -1,0 +1,11 @@
+@font-face{font-family:Anton;src:url(/fonts/anton.woff2);font-display:swap}
+@font-face{font-family:'Bebas Neue';src:url(/fonts/bebas-neue.woff2);font-display:swap}
+@font-face{font-family:Figtree;src:url(/fonts/figtree.woff2);font-weight:300 900;font-display:swap}
+@font-face{font-family:'JetBrains Mono';src:url(/fonts/jetbrains-mono.woff2);font-weight:100 800;font-display:swap}
+:root{
+ --page:#FBF9FC;--ink:#111016;--magenta:#C2379D;--lemon:#FFD23F;--mint:#7FE0B0;--gear:#FF8A1F;--night:#0E0C14;--white:#FFFFFF;--correct:#2FA37A;--wrong:#E0525E;
+ --display:Anton,'Bebas Neue',Impact,'Arial Black',sans-serif;
+ --mono:'JetBrains Mono','Courier New',monospace;
+ --gutter:clamp(12px,1.7vw,32px);--header:clamp(72px,6.6vw,112px);
+ --title:clamp(72px,18vw,280px);--curve:40px
+}

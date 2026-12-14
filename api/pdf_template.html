@@ -5,20 +5,24 @@
   <meta charset="UTF-8" />
   <title>{{ title }}</title>
   <style>
+    @font-face {
+      font-family: "Instrument Sans";
+      src: url("file:///app/report_templates/fonts/InstrumentSans.ttf") format("truetype");
+    }
     @page {
       size: A4;
       margin: 16mm 16mm 18mm 16mm;
 
       @bottom-left {
         content: "AI-assisted draft - verify with your teacher.";
-        font-family: "DejaVu Sans", Arial, sans-serif;
+        font-family: "Instrument Sans", "DejaVu Sans", Arial, sans-serif;
         font-size: 8.5pt;
         color: #555555;
       }
 
       @bottom-right {
         content: "Page " counter(page) " of " counter(pages);
-        font-family: "DejaVu Sans", Arial, sans-serif;
+        font-family: "Instrument Sans", "DejaVu Sans", Arial, sans-serif;
         font-size: 8.5pt;
         color: #555555;
       }
@@ -30,14 +34,14 @@
 
     body {
       margin: 0;
-      font-family: "DejaVu Sans", Arial, sans-serif;
+      font-family: "Instrument Sans", "DejaVu Sans", Arial, sans-serif;
       font-size: 10.5pt;
       line-height: 1.48;
-      color: #111827;
+      color: #173526;
     }
 
     .header {
-      border-bottom: 2.5px solid #111827;
+      border-bottom: 2.5px solid #173526;
       padding-bottom: 10px;
       margin-bottom: 14px;
     }
@@ -47,13 +51,13 @@
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.08em;
-      color: #4b5563;
+      color: #466749;
       margin-bottom: 4px;
     }
 
     h1 {
       margin: 0;
-      font-size: 17pt;
+      font-size: 21pt;
       line-height: 1.2;
       color: #000000;
     }
@@ -87,8 +91,8 @@
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.03em;
-      color: #111827;
-      border-left: 4px solid #111827;
+      color: #173526;
+      border-left: 4px solid #173526;
       padding-left: 8px;
     }
 
@@ -175,12 +179,19 @@
       padding-top: 4px;
       text-align: center;
     }
+    .section-title, h1 { break-after: avoid; }
+    .meta-table, .fig-table, .sign-row { break-inside: avoid; }
+    .meta-table { background: #f2f6ee; table-layout: fixed; }
+    .meta-table td { padding: 6pt 8pt; }
+    .section-title { color: #244d36; }
+    p, li { orphans: 3; widows: 3; }
+    body { overflow-wrap: anywhere; }
   </style>
 </head>
 
 <body>
   <div class="header">
-    <div class="eyebrow">Microscope Lab Observation Report</div>
+    <div class="eyebrow">ThinkScope &nbsp; / &nbsp; Microscopy practical record</div>
     <h1>{{ title }}</h1>
   </div>
 
@@ -213,13 +224,13 @@
       {% if image_data_uri %}
       <td class="fig-cell {{ 'fig-half' if diagram_data_url else 'fig-full' }}">
         <img class="fig-img" src="{{ image_data_uri }}" alt="Microscope Slide Specimen" />
-        <div class="slide-caption">Figure 1: Captured / Uploaded Slide{% if specimen %} — {{ specimen }}{% endif %}</div>
+        <div class="slide-caption">Fig. 1 &nbsp; Specimen image{% if specimen %} — {{ specimen }}{% endif %}</div>
       </td>
       {% endif %}
       {% if diagram_data_url %}
       <td class="fig-cell {{ 'fig-half' if image_data_uri else 'fig-full' }}">
         <img class="fig-img" src="{{ diagram_data_url }}" alt="Clean Textbook Diagram" />
-        <div class="slide-caption">Figure 2: Clean Labeled Textbook Diagram</div>
+        <div class="slide-caption">Fig. {{ 2 if image_data_uri else 1 }} &nbsp; Labelled diagram</div>
       </td>
       {% endif %}
     </tr>

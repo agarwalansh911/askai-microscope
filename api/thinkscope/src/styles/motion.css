@@ -1,0 +1,20 @@
+@keyframes march{to{transform:translateY(-50%)}}
+@keyframes bob{50%{transform:translateY(-6px)}}
+@keyframes pop{0%{opacity:0;transform:translateY(24%) scale(.72,.55)}55%{opacity:1;transform:scale(.95,1.1)}78%{transform:scale(1.05,.96)}100%{transform:scale(1)}}
+@keyframes fade{from{opacity:0}}
+@media(prefers-reduced-motion:no-preference){
+ .ticker>div{animation:march 44s linear infinite}
+ .ticker.right>div{animation-direction:reverse}
+ .mascot:not(.quiet){animation:pop .56s cubic-bezier(.22,1,.36,1)}
+ .mascot:not(.quiet) img{animation:bob 4s ease-in-out infinite}
+ .mascot>span{transition:transform 160ms}
+ .pill,.slide,.peel,.ask{transition:transform .22s}
+ .pill:hover,.ask:hover{transform:translateY(-4px)}
+ .pill:active,.ask:active{transform:scale(1.04,.89)}
+ .slide:hover{transform:rotate(-1deg) translateY(-6px)}
+ .slide:hover .peel{transform:rotate(16deg) scale(1.12)}
+}
+.still *{animation:none!important;transition:none!important}
+.still .screen{animation:fade .16s!important}
+.still .pill:hover,.still .ask:hover{transform:none}
+@media(prefers-reduced-motion:reduce){.screen{animation:fade .16s}}

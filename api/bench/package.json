@@ -1,0 +1,27 @@
+{
+  "private": true,
+  "name": "openflexure-site-bench",
+  "version": "1.7.0",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "compat": "node build.cjs",
+    "test": "python3 -B gateway_test.py && node bench.test.cjs --offline --reduced && node bench.test.cjs --dock --reduced && node bench.test.cjs --routes --reduced && node menus.test.cjs && node cursor.test.cjs && node bench.test.cjs && node bench.test.cjs --reduced && node bench.test.cjs --reduced --studio && node phase.test.cjs && node studio.test.cjs && node desktop/test.cjs && python3 -B test.py"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "zustand": "^5.0.3",
+    "motion": "^12.5.0",
+    "dexie": "^4.0.11",
+    "bcryptjs": "2.4.3"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "preact": "^10.26.0",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5",
+    "sharp": "^0.34.0",
+    "@types/bcryptjs": "^2.4.6"
+  }
+}

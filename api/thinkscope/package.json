@@ -1,0 +1,39 @@
+{
+  "name": "thinkscope",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "postinstall": "node scripts/fonts.mjs",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build --base=./",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "lint": "eslint src",
+    "art": "node scripts/characters.cjs",
+    "portable": "node scripts/portable.cjs",
+    "stage": "npm run build && node scripts/stage.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/figtree": "^5.2.0",
+    "@fontsource-variable/jetbrains-mono": "^5.2.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-router-dom": "^6.30.1",
+    "zustand": "^5.0.3",
+    "motion": "^12.5.0",
+    "@fontsource/anton": "^5.2.0",
+    "@fontsource/bebas-neue": "^5.2.0",
+    "dexie": "^4.0.11",
+    "openseadragon": "^5.0.1"
+  },
+  "devDependencies": {
+    "typescript": "~5.8.3",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "vite": "^6.3.5",
+    "eslint": "^9.25.0",
+    "typescript-eslint": "^8.31.0",
+    "sharp": "^0.34.0",
+    "preact": "^10.26.0"
+  }
+}

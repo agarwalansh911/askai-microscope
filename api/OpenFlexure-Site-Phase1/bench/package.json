@@ -1,0 +1,6 @@
+{
+ "private":true,"name":"openflexure-site-home","version":"1.0.0",
+ "scripts":{"build":"tsc --noEmit && vite build","compat":"node build.cjs","test":"node bench.test.cjs && python3 -B test.py"},
+ "dependencies":{"react":"18.3.1","react-dom":"18.3.1","zustand":"^5.0.3","motion":"^12.5.0"},
+ "devDependencies":{"@types/react":"^18.3.18","@types/react-dom":"^18.3.5","preact":"^10.26.0","typescript":"~5.8.3","vite":"^6.3.5","sharp":"^0.34.0"}
+}
